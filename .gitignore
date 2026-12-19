@@ -1,0 +1,62 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[codz]
+*$py.class
+*.so
+
+# Distribution / packaging
+build/
+dist/
+wheels/
+*.egg-info/
+*.egg
+
+# Virtual environments
+.env
+.envrc
+.venv/
+venv/
+
+# Unit tests / coverage / caches
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+pytest-report.xml
+.hypothesis/
+.pytest_cache/
+.testmondata
+.ruff_cache/
+.mypy_cache/
+
+# Documentation build output & zensical cache
+.cache/
+/site/
+docs/overrides/announcement.html
+
+# IDEs & Editors
+.idea/
+.vscode/
+.cursorignore
+.cursorindexingignore
+
+# Marimo
+marimo/_static/
+marimo/_lsp/
+__marimo__/
+
+# macOS
+.DS_Store
+
+# hatch-vcs generated version file
+src/plong/_version.py
+
+# On-demand cached external benchmark assemblies and large test cohorts
+tests/data/benchmarks/
+tests/data/*.csv
+tests/data/*.fasta
+tests/data/*.fa
+tests/data/*.fna
+tests/data/*.gz
+tests/data/*.zst
+tests/data/*.bacz

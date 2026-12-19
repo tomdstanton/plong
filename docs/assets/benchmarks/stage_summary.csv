@@ -1,0 +1,3 @@
+Dataset,Plasmids,Extract (ms),Compact (ms),Compare (ms),Cluster (ms),End-to-End Median (s),End-to-End IQR (s),Peak RSS (MB)
+`russian_doll (62)`,`62`,`585.1`,`259.3`,`32.0`,`2.4`,**`0.770`**,`0.445`,`418.7`
+`addenbrookes (193)`,`193`,`1915.9`,`1534.2`,`252.2`,`3.6`,**`3.490`**,`0.424`,`314.7`

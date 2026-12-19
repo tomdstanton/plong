@@ -1,0 +1,16 @@
+# Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
+_commit: v0.1.0
+_src_path: /Users/tsta0015/Programming/python-template
+author_email: tomdstanton@gmail.com
+author_name: Tom Stanton
+author_orcid: https://orcid.org/0000-0002-8898-4432
+cli_mode: optional
+description: Python library and CLI tool for plasmid classification.
+github_owner: tomdstanton
+license: GPL-3.0-only
+local_sibling_sources: true
+module_name: plong
+package_name: plong
+project_name: plong
+repo_name: plong
+use_baclib: true

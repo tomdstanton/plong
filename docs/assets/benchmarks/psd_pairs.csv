@@ -1,0 +1,4 @@
+Case,Pair,Backbone sim,Containment,Min containment,Inversions,Asymmetric,Same community,Same subtype
+`PSD_A`,`pKPC_CAV1321-45` (44.8 kb) vs `pKPC_CAV1668` (43.4 kb),`0.974`,`0.998`,`0.950`,`0`,`No`,`Yes`,`Yes`
+`PSD_B`,`NZ_AP024098.1` (2139.4 kb) vs `NZ_CP022793.1` (1989.1 kb),`0.924`,`0.950`,`0.900`,`4`,`No`,`Yes`,`No`
+`PSD_C`,`cpe060_4` (8.5 kb) vs `cpe027_3` (115.7 kb),`0.123`,`0.844`,`0.066`,`0`,`Yes`,`No`,`No`

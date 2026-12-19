@@ -1,0 +1,744 @@
+{
+    "machine_info": {
+        "node": "MU00155203X",
+        "processor": "arm",
+        "machine": "arm64",
+        "python_compiler": "Clang 21.1.4 ",
+        "python_implementation": "CPython",
+        "python_implementation_version": "3.14.3",
+        "python_version": "3.14.3",
+        "python_build": [
+            "main",
+            "Feb  4 2026 01:51:49"
+        ],
+        "release": "25.5.0",
+        "system": "Darwin",
+        "cpu": {
+            "python_version": "3.14.3.final.0 (64 bit)",
+            "cpuinfo_version": [
+                10,
+                1,
+                1
+            ],
+            "cpuinfo_version_string": "10.1.1",
+            "arch": "ARM_8",
+            "bits": 64,
+            "count": 8,
+            "arch_string_raw": "arm64",
+            "brand_raw": "Apple M2"
+        }
+    },
+    "commit_info": {
+        "id": "unknown",
+        "time": null,
+        "author_time": null,
+        "dirty": false,
+        "error": "CalledProcessError(128, \"fatal: bad revision 'HEAD'\\n\")",
+        "project": "plong",
+        "branch": "(unknown)"
+    },
+    "benchmarks": [
+        {
+            "group": "stages",
+            "name": "test_extract[russian_doll]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_extract[russian_doll]",
+            "params": {
+                "dataset_key": "russian_doll"
+            },
+            "param": "russian_doll",
+            "extra_info": {
+                "dataset": "russian_doll",
+                "n_plasmids": 62,
+                "stage": "extract"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.5779231659980724,
+                "max": 0.586202291000518,
+                "mean": 0.5830764163353402,
+                "stddev": 0.004496517184262449,
+                "rounds": 3,
+                "median": 0.5851037920074305,
+                "iqr": 0.00620934375183424,
+                "q1": 0.5797183225004119,
+                "q3": 0.5859276662522461,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 0.5779231659980724,
+                "hd15iqr": 0.586202291000518,
+                "ops": 1.7150410683475108,
+                "total": 1.7492292490060208,
+                "data": [
+                    0.586202291000518,
+                    0.5779231659980724,
+                    0.5851037920074305
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "stages",
+            "name": "test_extract[addenbrookes]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_extract[addenbrookes]",
+            "params": {
+                "dataset_key": "addenbrookes"
+            },
+            "param": "addenbrookes",
+            "extra_info": {
+                "dataset": "addenbrookes",
+                "n_plasmids": 193,
+                "stage": "extract"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 1.7204826249944745,
+                "max": 1.9495111249998445,
+                "mean": 1.8619607083286003,
+                "stddev": 0.12367157465422121,
+                "rounds": 3,
+                "median": 1.9158883749914821,
+                "iqr": 0.1717713750040275,
+                "q1": 1.7693340624937264,
+                "q3": 1.9411054374977539,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 1.7204826249944745,
+                "hd15iqr": 1.9495111249998445,
+                "ops": 0.5370682611759598,
+                "total": 5.585882124985801,
+                "data": [
+                    1.9495111249998445,
+                    1.7204826249944745,
+                    1.9158883749914821
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "stages",
+            "name": "test_compact[russian_doll]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_compact[russian_doll]",
+            "params": {
+                "dataset_key": "russian_doll"
+            },
+            "param": "russian_doll",
+            "extra_info": {
+                "dataset": "russian_doll",
+                "n_plasmids": 62,
+                "stage": "compact"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.2168339579948224,
+                "max": 0.2808480829990003,
+                "mean": 0.25231772199913394,
+                "stddev": 0.03256861080886471,
+                "rounds": 3,
+                "median": 0.2592711250035791,
+                "iqr": 0.048010593753133435,
+                "q1": 0.22744324974701158,
+                "q3": 0.275453843500145,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 0.2168339579948224,
+                "hd15iqr": 0.2808480829990003,
+                "ops": 3.9632570874408595,
+                "total": 0.7569531659974018,
+                "data": [
+                    0.2168339579948224,
+                    0.2808480829990003,
+                    0.2592711250035791
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "stages",
+            "name": "test_compact[addenbrookes]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_compact[addenbrookes]",
+            "params": {
+                "dataset_key": "addenbrookes"
+            },
+            "param": "addenbrookes",
+            "extra_info": {
+                "dataset": "addenbrookes",
+                "n_plasmids": 193,
+                "stage": "compact"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 1.1829813329968601,
+                "max": 4.336923084003502,
+                "mean": 2.3513835280027706,
+                "stddev": 1.7284739634243538,
+                "rounds": 3,
+                "median": 1.5342461670079501,
+                "iqr": 2.365456313254981,
+                "q1": 1.2707975414996326,
+                "q3": 3.6362538547546137,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 1.1829813329968601,
+                "hd15iqr": 4.336923084003502,
+                "ops": 0.4252815366319185,
+                "total": 7.054150584008312,
+                "data": [
+                    1.5342461670079501,
+                    4.336923084003502,
+                    1.1829813329968601
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "stages",
+            "name": "test_compare[russian_doll]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_compare[russian_doll]",
+            "params": {
+                "dataset_key": "russian_doll"
+            },
+            "param": "russian_doll",
+            "extra_info": {
+                "dataset": "russian_doll",
+                "n_plasmids": 62,
+                "stage": "compare"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.02894879200903233,
+                "max": 0.033357666005031206,
+                "mean": 0.03149518360733054,
+                "stddev": 0.0016383897264259262,
+                "rounds": 5,
+                "median": 0.0319840840093093,
+                "iqr": 0.0018716869999479968,
+                "q1": 0.030546979756763903,
+                "q3": 0.0324186667567119,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.02894879200903233,
+                "hd15iqr": 0.033357666005031206,
+                "ops": 31.750886499586834,
+                "total": 0.15747591803665273,
+                "data": [
+                    0.03107970900600776,
+                    0.02894879200903233,
+                    0.03210566700727213,
+                    0.0319840840093093,
+                    0.033357666005031206
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "stages",
+            "name": "test_compare[addenbrookes]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_compare[addenbrookes]",
+            "params": {
+                "dataset_key": "addenbrookes"
+            },
+            "param": "addenbrookes",
+            "extra_info": {
+                "dataset": "addenbrookes",
+                "n_plasmids": 193,
+                "stage": "compare"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.23804287500388455,
+                "max": 0.29749737499514595,
+                "mean": 0.2652708667999832,
+                "stddev": 0.028849255133394282,
+                "rounds": 5,
+                "median": 0.25217262499791104,
+                "iqr": 0.05376021875417791,
+                "q1": 0.24205296899890527,
+                "q3": 0.2958131877530832,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.23804287500388455,
+                "hd15iqr": 0.29749737499514595,
+                "ops": 3.7697317163516857,
+                "total": 1.326354333999916,
+                "data": [
+                    0.29525179200572893,
+                    0.25217262499791104,
+                    0.2433896669972455,
+                    0.23804287500388455,
+                    0.29749737499514595
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "stages",
+            "name": "test_cluster[russian_doll]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_cluster[russian_doll]",
+            "params": {
+                "dataset_key": "russian_doll"
+            },
+            "param": "russian_doll",
+            "extra_info": {
+                "dataset": "russian_doll",
+                "n_plasmids": 62,
+                "stage": "cluster"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.002118083997629583,
+                "max": 0.0027501250006025657,
+                "mean": 0.002433769666822627,
+                "stddev": 0.00015981482925006522,
+                "rounds": 15,
+                "median": 0.0023846669937483966,
+                "iqr": 0.00015342725964728743,
+                "q1": 0.002348999998503132,
+                "q3": 0.0025024272581504192,
+                "iqr_outliers": 2,
+                "stddev_outliers": 3,
+                "outliers": "3;2",
+                "ld15iqr": 0.0023179159907158464,
+                "hd15iqr": 0.002729250001721084,
+                "ops": 410.8852261707804,
+                "total": 0.03650654500233941,
+                "data": [
+                    0.002729250001721084,
+                    0.002508625009795651,
+                    0.0024723339884076267,
+                    0.002383333005127497,
+                    0.0027501250006025657,
+                    0.002548084012232721,
+                    0.0024838340032147244,
+                    0.0024117089924402535,
+                    0.0023613749945070595,
+                    0.002362042010645382,
+                    0.002344874999835156,
+                    0.0023179159907158464,
+                    0.0023846669937483966,
+                    0.0023302920017158613,
+                    0.002118083997629583
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "stages",
+            "name": "test_cluster[addenbrookes]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_cluster[addenbrookes]",
+            "params": {
+                "dataset_key": "addenbrookes"
+            },
+            "param": "addenbrookes",
+            "extra_info": {
+                "dataset": "addenbrookes",
+                "n_plasmids": 193,
+                "stage": "cluster"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.0035823749931296334,
+                "max": 0.0040387079934589565,
+                "mean": 0.0036789194641945262,
+                "stddev": 0.00011861559258645181,
+                "rounds": 15,
+                "median": 0.0036416249931789935,
+                "iqr": 7.672950596315786e-05,
+                "q1": 0.003606864243920427,
+                "q3": 0.0036835937498835847,
+                "iqr_outliers": 2,
+                "stddev_outliers": 2,
+                "outliers": "2;2",
+                "ld15iqr": 0.0035823749931296334,
+                "hd15iqr": 0.0037245419953251258,
+                "ops": 271.818942962086,
+                "total": 0.055183791962917894,
+                "data": [
+                    0.003835374998743646,
+                    0.003659791997051798,
+                    0.0036841249966528267,
+                    0.003668207995360717,
+                    0.0036182079929858446,
+                    0.0037245419953251258,
+                    0.003638459005742334,
+                    0.0036296250036684796,
+                    0.0036416249931789935,
+                    0.0036820000095758587,
+                    0.0035823749931296334,
+                    0.0036030829942319542,
+                    0.0035902090021409094,
+                    0.003587457991670817,
+                    0.0040387079934589565
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "stages",
+            "name": "test_end_to_end[russian_doll]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_end_to_end[russian_doll]",
+            "params": {
+                "dataset_key": "russian_doll"
+            },
+            "param": "russian_doll",
+            "extra_info": {
+                "dataset": "russian_doll",
+                "n_plasmids": 62,
+                "stage": "end_to_end"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.7680840000102762,
+                "max": 1.361819583005854,
+                "mean": 0.9665876666743619,
+                "stddev": 0.3422820310674746,
+                "rounds": 3,
+                "median": 0.7698594170069555,
+                "iqr": 0.4453016872466833,
+                "q1": 0.768527854259446,
+                "q3": 1.2138295415061293,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 0.7680840000102762,
+                "hd15iqr": 1.361819583005854,
+                "ops": 1.03456730773381,
+                "total": 2.8997630000230856,
+                "data": [
+                    0.7698594170069555,
+                    0.7680840000102762,
+                    1.361819583005854
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "stages",
+            "name": "test_end_to_end[addenbrookes]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_end_to_end[addenbrookes]",
+            "params": {
+                "dataset_key": "addenbrookes"
+            },
+            "param": "addenbrookes",
+            "extra_info": {
+                "dataset": "addenbrookes",
+                "n_plasmids": 193,
+                "stage": "end_to_end"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 3.008853416002239,
+                "max": 3.5739187090075575,
+                "mean": 3.3576748750007632,
+                "stddev": 0.3049710089928753,
+                "rounds": 3,
+                "median": 3.4902524999924935,
+                "iqr": 0.4237989697539888,
+                "q1": 3.1292031869998027,
+                "q3": 3.5530021567537915,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 3.008853416002239,
+                "hd15iqr": 3.5739187090075575,
+                "ops": 0.29782514306117047,
+                "total": 10.07302462500229,
+                "data": [
+                    3.4902524999924935,
+                    3.5739187090075575,
+                    3.008853416002239
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "scaling",
+            "name": "test_scaling_end_to_end[25]",
+            "fullname": "benchmarks/test_benchmarks.py::TestScalingBenchmarks::test_scaling_end_to_end[25]",
+            "params": {
+                "n_plasmids": 25
+            },
+            "param": "25",
+            "extra_info": {
+                "dataset": "addenbrookes",
+                "n_plasmids": 25,
+                "stage": "end_to_end"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.6044874169892864,
+                "max": 0.6501242499944055,
+                "mean": 0.624245444657087,
+                "stddev": 0.023426012702635387,
+                "rounds": 3,
+                "median": 0.6181246669875691,
+                "iqr": 0.034227624753839336,
+                "q1": 0.6078967294888571,
+                "q3": 0.6421243542426964,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 0.6044874169892864,
+                "hd15iqr": 0.6501242499944055,
+                "ops": 1.601933996569769,
+                "total": 1.872736333971261,
+                "data": [
+                    0.6501242499944055,
+                    0.6181246669875691,
+                    0.6044874169892864
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "scaling",
+            "name": "test_scaling_end_to_end[50]",
+            "fullname": "benchmarks/test_benchmarks.py::TestScalingBenchmarks::test_scaling_end_to_end[50]",
+            "params": {
+                "n_plasmids": 50
+            },
+            "param": "50",
+            "extra_info": {
+                "dataset": "addenbrookes",
+                "n_plasmids": 50,
+                "stage": "end_to_end"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.7505629590013996,
+                "max": 0.7671873340004822,
+                "mean": 0.75725775033546,
+                "stddev": 0.008771566114204972,
+                "rounds": 3,
+                "median": 0.7540229580044979,
+                "iqr": 0.012468281249311985,
+                "q1": 0.7514279587521742,
+                "q3": 0.7638962400014861,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 0.7505629590013996,
+                "hd15iqr": 0.7671873340004822,
+                "ops": 1.320554328505726,
+                "total": 2.2717732510063797,
+                "data": [
+                    0.7540229580044979,
+                    0.7505629590013996,
+                    0.7671873340004822
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "scaling",
+            "name": "test_scaling_end_to_end[100]",
+            "fullname": "benchmarks/test_benchmarks.py::TestScalingBenchmarks::test_scaling_end_to_end[100]",
+            "params": {
+                "n_plasmids": 100
+            },
+            "param": "100",
+            "extra_info": {
+                "dataset": "addenbrookes",
+                "n_plasmids": 100,
+                "stage": "end_to_end"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 1.2471910000022035,
+                "max": 1.3559480830008397,
+                "mean": 1.301643319335805,
+                "stddev": 0.05437869164571316,
+                "rounds": 3,
+                "median": 1.3017908750043716,
+                "iqr": 0.08156781224897713,
+                "q1": 1.2608409687527455,
+                "q3": 1.3424087810017227,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 1.2471910000022035,
+                "hd15iqr": 1.3559480830008397,
+                "ops": 0.7682596185491692,
+                "total": 3.904929958007415,
+                "data": [
+                    1.3559480830008397,
+                    1.3017908750043716,
+                    1.2471910000022035
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": "scaling",
+            "name": "test_scaling_end_to_end[150]",
+            "fullname": "benchmarks/test_benchmarks.py::TestScalingBenchmarks::test_scaling_end_to_end[150]",
+            "params": {
+                "n_plasmids": 150
+            },
+            "param": "150",
+            "extra_info": {
+                "dataset": "addenbrookes",
+                "n_plasmids": 150,
+                "stage": "end_to_end"
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 1.8084826660051476,
+                "max": 2.101052250000066,
+                "mean": 1.9638695276662474,
+                "stddev": 0.1471318571425822,
+                "rounds": 3,
+                "median": 1.9820736669935286,
+                "iqr": 0.21942718799618888,
+                "q1": 1.8518804162522429,
+                "q3": 2.0713076042484317,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 1.8084826660051476,
+                "hd15iqr": 2.101052250000066,
+                "ops": 0.5091987965149314,
+                "total": 5.891608582998742,
+                "data": [
+                    1.9820736669935286,
+                    2.101052250000066,
+                    1.8084826660051476
+                ],
+                "iterations": 1
+            }
+        }
+    ],
+    "datetime": "2026-12-17T00:55:13.995785+00:00",
+    "version": "5.3.1"
+}

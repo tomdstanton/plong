@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use plong in your work, please cite it using the following metadata."
+title: "plong: Python library and CLI tool for plasmid classification."
+type: software
+authors:
+  - name: "Tom Stanton"
+    email: "tomdstanton@gmail.com"
+    orcid: "https://orcid.org/0000-0002-8898-4432"
+repository-code: "https://github.com/tomdstanton/plong"
+url: "https://tomdstanton.github.io/plong/"
+license: "GPL-3.0-only"

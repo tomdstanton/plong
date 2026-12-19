@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FORCE_COLOR: "1"
+  UV_CACHE_DIR: /tmp/.uv-cache
+
+jobs:
+  quality:
+    name: Lint, Typecheck, Architecture & Docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install Python 3.14 & dependencies
+        run: uv sync --frozen --python 3.14 --group lint --group typing --group docs --group test
+
+      - name: Run Ruff linter
+        run: uv run --no-sync ruff check --output-format=github src tests scripts benchmarks
+
+      - name: Check Ruff formatting
+        run: uv run --no-sync ruff format --check src tests scripts benchmarks
+
+      - name: Run ty static type checker
+        run: uv run --no-sync ty check src tests scripts benchmarks
+
+      - name: Install ast-grep
+        uses: taiki-e/install-action@v2
+        with:
+          tool: ast-grep
+
+      - name: Enforce architecture & LOC budgets
+        run: uv run --no-sync python scripts/check_architecture.py
+
+      - name: Verify strict documentation build
+        run: uv run --no-sync zensical build --clean --strict
+
+  test:
+    name: Test (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.14"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install Python ${{ matrix.python-version }} & test dependencies
+        run: uv sync --frozen --python ${{ matrix.python-version }} --group test
+
+      - name: Run pytest suite with coverage
+        run: |
+          uv run --no-sync pytest \
+            -o addopts="-ra --tb=short --cov=src --cov-report=term-missing --cov-report=xml --junitxml=pytest-report.xml"

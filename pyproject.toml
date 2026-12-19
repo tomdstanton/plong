@@ -1,0 +1,166 @@
+[project]
+name = "plong"
+dynamic = ["version"]
+description = "PLasmid Order and Neighbourhood Graphs"
+readme = { file = "README.md", content-type = "text/markdown" }
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Tom Stanton", email = "tomdstanton@gmail.com" },
+]
+requires-python = ">=3.14"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Typing :: Typed",
+]
+dependencies = [
+    "numpy>=2.4",
+    "baclib",
+]
+
+[project.optional-dependencies]
+cli = ["pyclio"]
+viz = ["cosmograph", "pyarrow"]
+all = ["plong[cli,viz]"]
+
+[project.scripts]
+plong = "plong.cli:App.main"
+
+[dependency-groups]
+docs = [
+    "plong[cli,viz]",
+    "zensical>=0.1.5",
+    "mkdocstrings[python]",
+    "markdown-exec>=1.14.0",
+    "pandas>=2.2.0",
+    "tabulate>=0.10.0",
+    "xy>=0.0.11",
+]
+test = [
+    "plong[cli,viz]",
+    "playwright>=1.50.0",
+    "pytest>=8.0.0",
+    "pytest-benchmark>=5.1.0",
+    "pytest-testmon>=2.1.0",
+    "pytest-xdist",
+    "pytest-cov>=7.1.0",
+]
+typing = [
+    "plong[cli,viz]",
+    "playwright>=1.50.0",
+    "pytest>=8.0.0",
+    "pytest-benchmark>=5.1.0",
+    "ty",
+    "xy>=0.0.11",
+]
+lint = [
+    "ruff",
+    "prek",
+]
+dev = [
+    "plong[cli,viz]",
+    { include-group = "docs" },
+    { include-group = "test" },
+    { include-group = "typing" },
+    { include-group = "lint" },
+]
+
+[project.urls]
+Homepage = "https://tomdstanton.github.io/plong/"
+Repository = "https://github.com/tomdstanton/plong"
+Documentation = "https://tomdstanton.github.io/plong/"
+"Bug Tracker" = "https://github.com/tomdstanton/plong/issues"
+Changelog = "https://github.com/tomdstanton/plong/blob/main/CHANGELOG.md"
+
+[build-system]
+build-backend = "hatchling.build"
+requires = ["hatchling", "hatch-vcs"]
+
+[tool.hatch.version]
+source = "vcs"
+fallback-version = "0.1.0"
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/plong/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/plong"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.uv.sources]
+baclib = { path = "../baclib", editable = true }
+pyclio = { path = "../clio", editable = true }
+
+[tool.ruff]
+line-length = 120
+force-exclude = true
+exclude = [
+    ".agents",
+    ".git",
+    ".venv",
+    "__pycache__",
+    "src/plong/_version.py",
+    "tests/benchmarks",
+]
+target-version = "py314"
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "W",
+    "F",
+    "I",
+    "B",
+    "UP",
+    "D",
+]
+extend-select = ["ANN", "PYI"]
+ignore = [
+    "ANN401",
+    "D104",
+    "D105",
+    "D107",
+    "E501",
+]
+preview = true
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["ANN", "B018", "D"]
+"benchmarks/*.py" = ["ANN", "D"]
+"tests/*" = ["ANN", "D"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.ty.environment]
+python-version = "3.14"
+
+[tool.ty.src]
+exclude = ["tests/benchmarks"]
+
+[tool.ty.rules]
+missing-type-argument = "error"
+possibly-unresolved-reference = "warn"
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+norecursedirs = [".venv", "dist", "build", ".agy", ".git", ".ruff_cache", "pling"]
+addopts = "-q --tb=short --show-capture=no -n auto --dist loadfile"
+
+[tool.coverage.run]
+omit = ["src/plong/_version.py", "*/_version.py"]

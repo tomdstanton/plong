@@ -1,0 +1,3 @@
+[submodule "tests/benchmarks/pling"]
+	path = tests/benchmarks/pling
+	url = https://github.com/babayagaofficial/pling_paper_analyses.git
