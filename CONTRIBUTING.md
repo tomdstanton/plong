@@ -10,6 +10,7 @@ Contributions to **`plong`** are welcome!
 git clone https://github.com/tomdstanton/plong.git
 cd plong
 uv sync
+uv run prek install
 ```
 
 ## Quality Checks & Testing
