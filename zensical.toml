@@ -15,6 +15,7 @@ nav = [
     { "Architecture" = "architecture.md" },
     { "Benchmarks" = "benchmarks.md" },
   ] },
+  { "CLI Usage" = "cli.md" },
   { "Python API" = "reference" },
   { "Community" = [
     "citation.md",
@@ -140,7 +141,7 @@ enabled = true
 type = "timeago"
 fallback_to_build_date = true
 strict = false
-exclude = ["index.md", "reference/**"]
+exclude = ["index.md", "cli.md", "reference/**"]
 
 [project.plugins.llmstxt]
 enabled = true
@@ -152,6 +153,9 @@ full_output = "llms-full.txt"
   { "index.md" = "plong Home, Quickstart, and Installation" },
   { "architecture.md" = "Class-encapsulated Python 3.14 architecture and structural invariants" },
   { "benchmarks.md" = "Comparisons against pling, MOB-suite, and mge-cluster on the pling paper datasets" },
+]
+"CLI Usage" = [
+  { "cli.md" = "Command-line interface reference, flags, and UNIX pipe examples" },
 ]
 "Python API" = [
   "reference/**/*.md",

@@ -38,10 +38,10 @@ from clio.cli import Cli, PackageMeta
 from clio.color import Colors
 from clio.command import Command
 
-from plong.cluster import Clusterer, PlasmidClusterFlags, PlasmidClusters
-from plong.compact import Compactor, PanPlasmids
-from plong.compare import Comparator, PlasmidComparisons
-from plong.extract import Extractor, Plasmids
+from plong.cluster import Clusterer, PlasmidClusterFlags
+from plong.compact import Compactor
+from plong.compare import Comparator
+from plong.extract import Extractor
 from plong.io import Archive, StageEvent
 from plong.pipeline import PlongPipeline
 from plong.search import Searcher
@@ -67,6 +67,11 @@ class _CliShared:
         if cli is not None:
             metrics_str = ", ".join(f"{k}={v}" for k, v in stage.metrics.items())
             cli.msg(f"  {Colors.cyan(stage.stage):<18} {stage.elapsed_s * 1000:7.1f} ms  ({metrics_str})")
+
+    @staticmethod
+    def emit_box(cli: Cli | None, title: str, lines: Sequence[str], *, enabled: bool) -> None:
+        if enabled and cli is not None:
+            cli.msg(Colors.box("\n".join(lines), title=title))
 
     @classmethod
     @contextmanager
@@ -104,26 +109,32 @@ class _CliShared:
 
 @final
 class Extract(Command):
-    r"""Extract plasmid ORF gene-order graphs and coding DNA from FASTA inputs into a Stage-1 `.bacz` file."""
+    r"""Extract plasmid ORF gene-order graphs and coding DNA from FASTA inputs into a Stage-1 `.bacz` file.
+
+    Examples:
+        ```bash
+        # Predict circular-aware genes and save Stage-1 archive
+        plong extract plasmids.fna -t circular -o stage1.bacz
+
+        # Group multi-contig plasmid bins (one file = one plasmid)
+        plong extract bins_dir/ --per-file -o stage1.bacz
+
+        # Stream large FASTA inputs in constant memory
+        zcat huge.fna.gz | plong extract -t circular --meta --batch-size 4096 -o stage1.bacz
+        ```
+    """
 
     def __call__(
         self,
         inputs: Annotated[
             tuple[Path, ...] | list[Path],
-            Arg(
-                positional=True,
-                block_tty="stdin",
-                help="Input FASTA file(s), directories, or `-` for stdin (.fna/.fa/.fasta; .gz/.bz2/.xz/.zst).",
-            ),
+            Arg(positional=True, block_tty="stdin", help="FASTA file(s)/dirs, or `-` for stdin (.gz/.bz2/.xz/.zst)."),
         ] = (Path("-"),),
         *,
         output: Annotated[
             Path,
             Arg(
-                short="-o",
-                group="Outputs",
-                block_tty="stdout",
-                help="Output Stage-1 Genomes archive path (.bacz), or `-` for stdout.",
+                short="-o", group="Outputs", block_tty="stdout", help="Stage-1 `.bacz` output path, or `-` for stdout."
             ),
         ] = Path("-"),
         topology: Annotated[
@@ -131,18 +142,11 @@ class Extract(Command):
             Arg(short="-t", group="Topology & Grouping", help="Contig topology policy (auto sniffs FASTA headers)."),
         ] = "auto",
         per_file: Annotated[
-            bool,
-            Arg(
-                group="Topology & Grouping", help="Group all contigs in each input FASTA file into one plasmid record."
-            ),
+            bool, Arg(group="Topology & Grouping", help="Group all contigs in each FASTA file into one plasmid.")
         ] = False,
         gene_finder: Annotated[GeneFinder, Arg(group="Gene Prediction")] = _CliShared.DEFAULT_GENE_FINDER,
         batch_size: Annotated[
-            int,
-            Arg(
-                group="Streaming",
-                help="Stream FASTA chunks of this size directly to `.bacz` (`0` runs full-batch in memory; requires `--meta`).",
-            ),
+            int, Arg(group="Streaming", help="Stream FASTA chunks to `.bacz` (`0` = in-memory; requires `--meta`).")
         ] = 0,
     ) -> dict[str, Any]:
         r"""Run Stage-1 FASTA extraction and write the resulting `Genomes` archive to `output`.
@@ -170,81 +174,72 @@ class Extract(Command):
             "extract · ingesting plasmid FASTA inputs...",
             is_verbose=is_verbose,
             is_stdout=Archive.is_stdout(output),
-        ) as (
-            on_prog,
-            on_stg,
-        ):
+        ) as (on_prog, on_stg):
             if batch_size > 0:
                 if on_prog is not None:
                     on_prog(f"extract · streaming chunks (batch_size={batch_size:,}) -> {output}...")
                 counts = pipe.stream_extract_files(inputs, output, batch_size=batch_size)
-                summary = {
-                    **counts,
-                    "output": str(output),
-                    "elapsed_s": round(time.perf_counter() - t_start, 6),
-                }
+                summary = {**counts, "output": str(output), "elapsed_s": round(time.perf_counter() - t_start, 6)}
             else:
                 plasmids = pipe.run_files(inputs, target_stage="genomes", on_stage=on_stg)
                 if on_prog is not None:
                     on_prog(f"saving · writing {output}...")
                 size_bytes = Archive.save_atomic(plasmids, output)
-                summary = self._build_summary(plasmids, output, size_bytes, time.perf_counter() - t_start)
+                n_p = len(plasmids)
+                summary = {
+                    "n_plasmids": n_p,
+                    "n_orfs": plasmids.total_nodes,
+                    "n_edges": plasmids.total_edges,
+                    "n_circular": int(np.count_nonzero(plasmids.circular)) if n_p > 0 else 0,
+                    "n_zero_orf": int(np.count_nonzero(plasmids.node_lengths == 0)) if n_p > 0 else 0,
+                    "total_bp": int(np.sum(plasmids.lengths_bp)) if n_p > 0 else 0,
+                    "output": str(output),
+                    "size_bytes": size_bytes,
+                    "elapsed_s": round(time.perf_counter() - t_start, 6),
+                }
             if on_prog is not None:
                 on_prog(f"Extracted {summary['n_plasmids']:,} plasmids ({summary['n_orfs']:,} ORFs) -> {output}")
 
-        if is_verbose and self.cli is not None:
-            self.cli.msg(self._format_summary(summary))
+        _CliShared.emit_box(
+            self.cli,
+            "plong extract",
+            [
+                f"Plasmids : {summary['n_plasmids']:,} ({summary['n_circular']:,} circular, {summary['n_zero_orf']:,} 0-ORF)",
+                f"ORFs     : {summary['n_orfs']:,} ({summary['n_edges']:,} synteny edges)",
+                f"Total bp : {summary['total_bp']:,} bp",
+                f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
+                f"Elapsed  : {summary['elapsed_s']:.3f} s",
+            ],
+            enabled=is_verbose,
+        )
         return summary
-
-    @staticmethod
-    def _build_summary(plasmids: Plasmids, output: Path, size_bytes: int, elapsed_s: float) -> dict[str, Any]:
-        n_p = len(plasmids)
-        return {
-            "n_plasmids": n_p,
-            "n_orfs": plasmids.total_nodes,
-            "n_edges": plasmids.total_edges,
-            "n_circular": int(np.count_nonzero(plasmids.circular)) if n_p > 0 else 0,
-            "n_zero_orf": int(np.count_nonzero(plasmids.node_lengths == 0)) if n_p > 0 else 0,
-            "total_bp": int(np.sum(plasmids.lengths_bp)) if n_p > 0 else 0,
-            "output": str(output),
-            "size_bytes": size_bytes,
-            "elapsed_s": round(elapsed_s, 6),
-        }
-
-    @staticmethod
-    def _format_summary(summary: dict[str, Any]) -> str:
-        lines = [
-            f"Plasmids : {summary['n_plasmids']:,} ({summary['n_circular']:,} circular, {summary['n_zero_orf']:,} 0-ORF)",
-            f"ORFs     : {summary['n_orfs']:,} ({summary['n_edges']:,} synteny edges)",
-            f"Total bp : {summary['total_bp']:,} bp",
-            f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
-            f"Elapsed  : {summary['elapsed_s']:.3f} s",
-        ]
-        return Colors.box("\n".join(lines), title="plong extract")
 
 
 @final
 class Compact(Command):
-    r"""Compact Stage-1 `.bacz` archives or FASTA inputs into a Stage-2 `PanPlasmids` `.bacz` database."""
+    r"""Compact Stage-1 `.bacz` archives or FASTA inputs into a Stage-2 `PanPlasmids` `.bacz` database.
+
+    Examples:
+        ```bash
+        # Build a Stage-2 pan-plasmid database directly from FASTA or Stage-1 .bacz
+        plong compact stage1.bacz -o pan.bacz
+
+        # Incrementally append new plasmids into an existing database
+        plong compact new_plasmids.fna -b pan.bacz --on-duplicate skip -o pan_v2.bacz
+        ```
+    """
 
     def __call__(
         self,
         inputs: Annotated[
             tuple[Path, ...] | list[Path],
-            Arg(
-                positional=True,
-                block_tty="stdin",
-                help="Input Stage-1 `.bacz` archive(s), FASTA file(s)/directories, or `-` for stdin.",
-            ),
+            Arg(positional=True, block_tty="stdin", help="Stage-1 `.bacz`, FASTA file(s)/dirs, or `-` for stdin."),
         ] = (Path("-"),),
         *,
         output: Annotated[
             Path,
             Arg(
-                short="-o",
-                group="Outputs",
-                block_tty="stdout",
-                help="Output Stage-2 `PanPlasmids` path (.bacz), or `-` for stdout.",
+                short="-o", group="Outputs", block_tty="stdout", help="Stage-2 `.bacz` output path, or `-` for stdout."
             ),
         ] = Path("-"),
         base: Annotated[
@@ -307,10 +302,7 @@ class Compact(Command):
             "compact · loading plasmid archives...",
             is_verbose=is_verbose,
             is_stdout=Archive.is_stdout(output),
-        ) as (
-            on_prog,
-            on_stg,
-        ):
+        ) as (on_prog, on_stg):
             pan = PlongPipeline(extractor=extractor, compactor=compactor).run_files(
                 inputs, target_stage="pan", base=base, on_stage=on_stg, on_progress=on_prog
             )
@@ -321,16 +313,7 @@ class Compact(Command):
                 on_prog(
                     f"Compacted {len(pan):,} plasmids ({pan.num_proteins:,} proteins, {pan.num_alleles:,} alleles) -> {output}"
                 )
-        elapsed_s = time.perf_counter() - t_start
-
-        summary = self._build_summary(pan, output, size_bytes, elapsed_s)
-        if is_verbose and self.cli is not None:
-            self.cli.msg(self._format_summary(summary))
-        return summary
-
-    @staticmethod
-    def _build_summary(pan: PanPlasmids, output: Path, size_bytes: int, elapsed_s: float) -> dict[str, Any]:
-        return {
+        summary = {
             "n_plasmids": len(pan),
             "n_orfs": pan.total_nodes,
             "n_edges": pan.total_edges,
@@ -340,43 +323,48 @@ class Compact(Command):
             "homology_nnz": pan.homology.nnz,
             "output": str(output),
             "size_bytes": size_bytes,
-            "elapsed_s": round(elapsed_s, 6),
+            "elapsed_s": round(time.perf_counter() - t_start, 6),
         }
-
-    @staticmethod
-    def _format_summary(summary: dict[str, Any]) -> str:
-        lines = [
-            f"Plasmids : {summary['n_plasmids']:,} ({summary['n_orfs']:,} ORFs, {summary['n_edges']:,} edges)",
-            f"Alleles  : {summary['n_alleles']:,} unique ({summary['n_keyframes']:,} keyframes)",
-            f"Proteins : {summary['n_proteins']:,} unique (H nnz={summary['homology_nnz']:,})",
-            f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
-            f"Elapsed  : {summary['elapsed_s']:.3f} s",
-        ]
-        return Colors.box("\n".join(lines), title="plong compact")
+        _CliShared.emit_box(
+            self.cli,
+            "plong compact",
+            [
+                f"Plasmids : {summary['n_plasmids']:,} ({summary['n_orfs']:,} ORFs, {summary['n_edges']:,} edges)",
+                f"Alleles  : {summary['n_alleles']:,} unique ({summary['n_keyframes']:,} keyframes)",
+                f"Proteins : {summary['n_proteins']:,} unique (H nnz={summary['homology_nnz']:,})",
+                f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
+                f"Elapsed  : {summary['elapsed_s']:.3f} s",
+            ],
+            enabled=is_verbose,
+        )
+        return summary
 
 
 @final
 class Compare(Command):
-    r"""Compare plasmids in a Stage-2 `PanPlasmids` database via gene-order alignment and codon divergence."""
+    r"""Compare plasmids in a Stage-2 `PanPlasmids` database via gene-order alignment and codon divergence.
+
+    Examples:
+        ```bash
+        # Compare all candidate plasmid pairs and export to TSV
+        plong compare pan.bacz | plong tsv > comparisons.tsv
+
+        # Compare specific plasmid accessions against the rest of the database
+        plong compare pan.bacz -q pKPC_CAV1321-45 -o focal_pairs.bacz
+        ```
+    """
 
     def __call__(
         self,
         inputs: Annotated[
             tuple[Path, ...] | list[Path],
-            Arg(
-                positional=True,
-                block_tty="stdin",
-                help="Stage-2 `PanPlasmids` `.bacz` (or Stage-1 `.bacz`, FASTA inputs, or `-` for stdin).",
-            ),
+            Arg(positional=True, block_tty="stdin", help="Stage-2/1 `.bacz`, FASTA inputs, or `-` for stdin."),
         ] = (Path("-"),),
         *,
         output: Annotated[
             Path,
             Arg(
-                short="-o",
-                group="Outputs",
-                block_tty="stdout",
-                help="Output Stage-3 `PlasmidComparisons` path (.bacz), or `-` for stdout.",
+                short="-o", group="Outputs", block_tty="stdout", help="Stage-3 `.bacz` output path, or `-` for stdout."
             ),
         ] = Path("-"),
         queries: Annotated[
@@ -429,10 +417,7 @@ class Compare(Command):
             "compare · aligning plasmid synteny graphs...",
             is_verbose=is_verbose,
             is_stdout=Archive.is_stdout(output),
-        ) as (
-            on_prog,
-            on_stg,
-        ):
+        ) as (on_prog, on_stg):
             comparisons = PlongPipeline(comparator=comparator).run_files(
                 inputs, target_stage="comparisons", queries=queries, on_stage=on_stg
             )
@@ -441,74 +426,64 @@ class Compare(Command):
             size_bytes = Archive.save_atomic(comparisons, output)
             if on_prog is not None:
                 on_prog(f"Compared {comparisons.num_plasmids:,} plasmids ({len(comparisons):,} pairs) -> {output}")
-        elapsed_s = time.perf_counter() - t_start
-
-        summary = self._build_summary(comparisons, output, size_bytes, elapsed_s)
-        if is_verbose and self.cli is not None:
-            self.cli.msg(self._format_summary(summary))
-        return summary
-
-    @staticmethod
-    def _build_summary(
-        comparisons: PlasmidComparisons, output: Path, size_bytes: int, elapsed_s: float
-    ) -> dict[str, Any]:
         n_pairs = len(comparisons)
-        dec = comparisons.decomps
-        div = comparisons.divergences
-        mean_bb = float(np.mean(dec.backbone_sims)) if n_pairs > 0 else 0.0
-        n_inv = int(np.count_nonzero(dec.inversions > 0)) if n_pairs > 0 else 0
-        n_ident = (
-            int(np.count_nonzero((comparisons.matched_genes > 0) & (div.nt_diffs == 0) & (div.indel_bp == 0)))
-            if n_pairs > 0
-            else 0
-        )
-        return {
+        dec, div = comparisons.decomps, comparisons.divergences
+        summary = {
             "n_plasmids": comparisons.num_plasmids,
             "n_pairs": n_pairs,
             "n_matched_orthologs": int(np.sum(comparisons.matched_genes)) if n_pairs > 0 else 0,
-            "mean_backbone_sim": round(mean_bb, 4),
-            "n_inversion_pairs": n_inv,
-            "n_identical_pairs": n_ident,
+            "mean_backbone_sim": round(float(np.mean(dec.backbone_sims)) if n_pairs > 0 else 0.0, 4),
+            "n_inversion_pairs": int(np.count_nonzero(dec.inversions > 0)) if n_pairs > 0 else 0,
+            "n_identical_pairs": int(
+                np.count_nonzero((comparisons.matched_genes > 0) & (div.nt_diffs == 0) & (div.indel_bp == 0))
+            )
+            if n_pairs > 0
+            else 0,
             "stored_alignments": len(comparisons.query_nodes),
             "output": str(output),
             "size_bytes": size_bytes,
-            "elapsed_s": round(elapsed_s, 6),
+            "elapsed_s": round(time.perf_counter() - t_start, 6),
         }
-
-    @staticmethod
-    def _format_summary(summary: dict[str, Any]) -> str:
-        lines = [
-            f"Plasmids : {summary['n_plasmids']:,} ({summary['n_pairs']:,} compared pairs)",
-            f"Matches  : {summary['n_matched_orthologs']:,} orthologs (mean backbone={summary['mean_backbone_sim']:.3f})",
-            f"Signals  : {summary['n_identical_pairs']:,} identical-allele, {summary['n_inversion_pairs']:,} inversion pairs",
-            f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
-            f"Elapsed  : {summary['elapsed_s']:.3f} s",
-        ]
-        return Colors.box("\n".join(lines), title="plong compare")
+        _CliShared.emit_box(
+            self.cli,
+            "plong compare",
+            [
+                f"Plasmids : {summary['n_plasmids']:,} ({summary['n_pairs']:,} compared pairs)",
+                f"Matches  : {summary['n_matched_orthologs']:,} orthologs (mean backbone={summary['mean_backbone_sim']:.3f})",
+                f"Signals  : {summary['n_identical_pairs']:,} identical-allele, {summary['n_inversion_pairs']:,} inversion pairs",
+                f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
+                f"Elapsed  : {summary['elapsed_s']:.3f} s",
+            ],
+            enabled=is_verbose,
+        )
+        return summary
 
 
 @final
 class Cluster(Command):
-    r"""Cluster plasmids into three nested tiers (`Community` -> `Subtype` -> `Outbreak Clone`) via CPM Leiden."""
+    r"""Cluster plasmids into three nested tiers (`Community` -> `Subtype` -> `Outbreak Clone`) via CPM Leiden.
+
+    Examples:
+        ```bash
+        # Run all stages directly from FASTA and stream cluster assignments to TSV
+        plong cluster plasmids.fna | plong tsv > clusters.tsv
+
+        # Tighten the outbreak-clone SNP cutoff on existing Stage-3 comparisons
+        plong cluster comparisons.bacz --max-outbreak-snps 5 -o clusters.bacz
+        ```
+    """
 
     def __call__(
         self,
         inputs: Annotated[
             tuple[Path, ...] | list[Path],
-            Arg(
-                positional=True,
-                block_tty="stdin",
-                help="Stage-3 `.bacz` archive (or Stage-2/Stage-1 `.bacz`, FASTA inputs, or `-` for stdin).",
-            ),
+            Arg(positional=True, block_tty="stdin", help="Stage-3/2/1 `.bacz`, FASTA inputs, or `-` for stdin."),
         ] = (Path("-"),),
         *,
         output: Annotated[
             Path,
             Arg(
-                short="-o",
-                group="Outputs",
-                block_tty="stdout",
-                help="Output Stage-4 `PlasmidClusters` path (.bacz), or `-` for stdout.",
+                short="-o", group="Outputs", block_tty="stdout", help="Stage-4 `.bacz` output path, or `-` for stdout."
             ),
         ] = Path("-"),
         min_backbone_sim: Annotated[
@@ -570,146 +545,102 @@ class Cluster(Command):
             "cluster · partitioning plasmid tiers...",
             is_verbose=is_verbose,
             is_stdout=Archive.is_stdout(output),
-        ) as (
-            on_prog,
-            on_stg,
-        ):
+        ) as (on_prog, on_stg):
             clusters = PlongPipeline(clusterer=clusterer).run_files(inputs, target_stage="clusters", on_stage=on_stg)
             if on_prog is not None:
                 on_prog(f"saving · writing {output}...")
             size_bytes = Archive.save_atomic(clusters, output)
             if on_prog is not None:
                 on_prog(f"Clustered {clusters.num_plasmids:,} plasmids into {len(clusters):,} communities -> {output}")
-        elapsed_s = time.perf_counter() - t_start
-
-        summary = self._build_summary(clusters, output, size_bytes, elapsed_s)
-        if is_verbose and self.cli is not None:
-            self.cli.msg(self._format_summary(summary))
-        return summary
-
-    @staticmethod
-    def _build_summary(clusters: PlasmidClusters, output: Path, size_bytes: int, elapsed_s: float) -> dict[str, Any]:
-        asgn = clusters.assignments
-        n_pl = clusters.num_plasmids
-        n_comm = len(clusters)
-        n_sing = int(np.count_nonzero(clusters.lengths == 1)) if n_comm > 0 else 0
-        n_frag = (
-            int(np.count_nonzero((asgn.flags & np.uint8(PlasmidClusterFlags.FRAGMENT)) != np.uint8(0)))
-            if n_pl > 0
-            else 0
-        )
-        n_coint = (
-            int(np.count_nonzero((asgn.flags & np.uint8(PlasmidClusterFlags.COINTEGRATE)) != np.uint8(0)))
-            if n_pl > 0
-            else 0
-        )
-        n_hubs = (
-            int(np.count_nonzero((asgn.flags & np.uint8(PlasmidClusterFlags.HUB)) != np.uint8(0))) if n_pl > 0 else 0
-        )
-        return {
+        flags, n_pl, n_comm = clusters.assignments.flags, clusters.num_plasmids, len(clusters)
+        summary = {
             "n_plasmids": n_pl,
             "n_communities": n_comm,
             "n_subtypes": clusters.num_subtypes,
             "n_outbreaks": clusters.num_outbreaks,
-            "n_singletons": n_sing,
-            "n_fragments": n_frag,
-            "n_cointegrates": n_coint,
-            "n_hubs": n_hubs,
-            "largest_community": int(clusters.lengths.max()) if n_comm > 0 else 0,
+            "n_singletons": int(np.count_nonzero(clusters.lengths == 1)) if n_comm else 0,
+            "n_fragments": int(np.count_nonzero(flags & np.uint8(PlasmidClusterFlags.FRAGMENT))) if n_pl else 0,
+            "n_cointegrates": int(np.count_nonzero(flags & np.uint8(PlasmidClusterFlags.COINTEGRATE))) if n_pl else 0,
+            "n_hubs": int(np.count_nonzero(flags & np.uint8(PlasmidClusterFlags.HUB))) if n_pl else 0,
+            "largest_community": int(clusters.lengths.max()) if n_comm else 0,
             "output": str(output),
             "size_bytes": size_bytes,
-            "elapsed_s": round(elapsed_s, 6),
+            "elapsed_s": round(time.perf_counter() - t_start, 6),
         }
-
-    @staticmethod
-    def _format_summary(summary: dict[str, Any]) -> str:
-        lines = [
-            f"Plasmids : {summary['n_plasmids']:,} (largest community={summary['largest_community']:,})",
-            f"Tiers    : {summary['n_communities']:,} communities -> {summary['n_subtypes']:,} subtypes -> {summary['n_outbreaks']:,} outbreaks",
-            f"Roles    : {summary['n_singletons']:,} singletons, {summary['n_fragments']:,} fragments, {summary['n_cointegrates']:,} cointegrates, {summary['n_hubs']:,} hubs",
-            f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
-            f"Elapsed  : {summary['elapsed_s']:.3f} s",
-        ]
-        return Colors.box("\n".join(lines), title="plong cluster")
+        _CliShared.emit_box(
+            self.cli,
+            "plong cluster",
+            [
+                f"Plasmids : {summary['n_plasmids']:,} (largest community={summary['largest_community']:,})",
+                f"Tiers    : {summary['n_communities']:,} communities -> {summary['n_subtypes']:,} subtypes -> {summary['n_outbreaks']:,} outbreaks",
+                f"Roles    : {summary['n_singletons']:,} singletons, {summary['n_fragments']:,} fragments, {summary['n_cointegrates']:,} cointegrates, {summary['n_hubs']:,} hubs",
+                f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
+                f"Elapsed  : {summary['elapsed_s']:.3f} s",
+            ],
+            enabled=is_verbose,
+        )
+        return summary
 
 
 @final
 class Search(Command):
-    r"""Search query sequences against a Stage-2 `PanPlasmids` database and write `SearchHits` to `.bacz`."""
+    r"""Search query sequences against a Stage-2 `PanPlasmids` database and write `SearchHits` to `.bacz`.
+
+    Examples:
+        ```bash
+        # Screen draft assembly contigs against a plasmid database and print top columns
+        plong search pan.bacz draft_assembly.fna | plong tsv -c query,target,query_coverage,backbone_sim,ani
+
+        # Append matched new plasmids to a copy of the database
+        plong search pan.bacz new_isolates.fna --append-db pan_v2.bacz -o hits.bacz
+        ```
+    """
 
     def __call__(
         self,
         database: Annotated[
-            Path,
-            Arg(
-                positional=True,
-                block_tty="stdin",
-                help="Stage-2 `PanPlasmids` `.bacz` database path (or `-` for stdin).",
-            ),
+            Path, Arg(positional=True, block_tty="stdin", help="Stage-2 `.bacz` database path, or `-` for stdin.")
         ],
         inputs: Annotated[
             tuple[Path, ...] | list[Path],
-            Arg(
-                positional=True,
-                block_tty="stdin",
-                help="Query FASTA file(s)/directories, Stage-1 `.bacz` archive(s), or `-` for stdin.",
-            ),
+            Arg(positional=True, block_tty="stdin", help="Query FASTA/Stage-1 `.bacz` inputs, or `-` for stdin."),
         ] = (Path("-"),),
         *,
         output: Annotated[
             Path,
-            Arg(
-                short="-o",
-                group="Outputs",
-                block_tty="stdout",
-                help="Output `SearchHits` `.bacz` archive path, or `-` for stdout.",
-            ),
+            Arg(short="-o", group="Outputs", block_tty="stdout", help="`SearchHits` `.bacz` path, or `-` for stdout."),
         ] = Path("-"),
         dump_queries: Annotated[
             Path | None,
             Arg(
                 group="Outputs",
                 block_tty="stdout",
-                help="Dump plasmid-matched query sequences (or all with `--dump-all-queries`) to a Stage-1 `.bacz`.",
+                help="Dump plasmid-matched queries (or all via `--dump-all-queries`) to Stage-1 `.bacz`.",
             ),
         ] = None,
         dump_all_queries: Annotated[
-            bool,
-            Arg(group="Outputs", help="Include unmatched query sequences when `--dump-queries` is set."),
+            bool, Arg(group="Outputs", help="Include unmatched queries when `--dump-queries` is set.")
         ] = False,
         append_db: Annotated[
             Path | None,
-            Arg(
-                group="Database Update",
-                block_tty="stdout",
-                help="Write an updated Stage-2 `.bacz` database with plasmid-matched new queries appended.",
-            ),
+            Arg(group="Database Update", block_tty="stdout", help="Output updated Stage-2 `.bacz` with matches."),
         ] = None,
         in_place: Annotated[
-            bool,
-            Arg(group="Database Update", help="Atomically update the input Stage-2 `.bacz` database in place."),
+            bool, Arg(group="Database Update", help="Atomically update the input Stage-2 `.bacz` database in place.")
         ] = False,
         on_duplicate: Annotated[
             Literal["error", "skip", "keep"],
             Arg(group="Database Update", help="Duplicate query-name policy when appending matched queries."),
         ] = "skip",
         min_plasmid_coverage: Annotated[
-            float,
-            Arg(
-                group="Plasmid Classification",
-                help="Minimum fraction of query genes aligned to classify a query as a plasmid match.",
-            ),
+            float, Arg(group="Plasmid Classification", help="Min fraction of query genes aligned for a plasmid match.")
         ] = 0.50,
         min_plasmid_sim: Annotated[
-            float,
-            Arg(
-                group="Plasmid Classification",
-                help="Minimum similarity/containment required alongside query coverage for a plasmid match.",
-            ),
+            float, Arg(group="Plasmid Classification", help="Min similarity/containment required for a plasmid match.")
         ] = 0.30,
         min_prefilter_sim: Annotated[
             float,
-            Arg(group="Prefilter & Alignment", help="Minimum SpGEMM max-containment overlap for candidate pairs."),
+            Arg(group="Prefilter & Alignment", help="Minimum prefilter max-containment overlap for candidate pairs."),
         ] = 0.05,
         max_candidates: Annotated[
             int,
@@ -737,11 +668,7 @@ class Search(Command):
         ] = False,
         gene_finder: Annotated[GeneFinder, Arg(group="Gene Prediction")] = _CliShared.DEFAULT_GENE_FINDER,
         batch_size: Annotated[
-            int,
-            Arg(
-                group="Streaming",
-                help="Stream query chunks of this size directly to `.bacz` (`0` runs full-batch in memory).",
-            ),
+            int, Arg(group="Streaming", help="Stream query chunks of this size to `.bacz` (`0` = full-batch).")
         ] = 0,
     ) -> dict[str, Any]:
         r"""Search `inputs` against `database` and write [`SearchHits`][plong.search.SearchHits] to `output`.
@@ -767,10 +694,7 @@ class Search(Command):
             "search · loading database & queries...",
             is_verbose=is_verbose,
             is_stdout=Archive.is_stdout(output),
-        ) as (
-            on_prog,
-            on_stg,
-        ):
+        ) as (on_prog, on_stg):
             metrics = PlongPipeline(extractor=extractor).search_files(
                 database,
                 inputs,
@@ -785,22 +709,12 @@ class Search(Command):
                 on_stage=on_stg,
                 on_progress=on_prog,
             )
-            summary = {
-                **metrics,
-                "output": str(output),
-                "elapsed_s": round(time.perf_counter() - t_start, 6),
-            }
+            summary = {**metrics, "output": str(output), "elapsed_s": round(time.perf_counter() - t_start, 6)}
             if on_prog is not None:
                 on_prog(
                     f"Searched {summary['n_queries']:,} queries ({summary['n_plasmid_matches']:,} plasmid matches, "
                     f"{summary['n_hits']:,} hits) -> {output}"
                 )
-        if is_verbose and self.cli is not None:
-            self.cli.msg(self._format_summary(summary))
-        return summary
-
-    @staticmethod
-    def _format_summary(summary: dict[str, Any]) -> str:
         lines = [
             f"Queries  : {summary['n_queries']:,} ({summary['n_plasmid_matches']:,} plasmid matches, "
             f"{summary['n_mobile_only']:,} mobile-only)",
@@ -812,12 +726,24 @@ class Search(Command):
         if summary["updated_database"] is not None:
             lines.append(f"Database : {summary['updated_database']} (+{summary['n_appended']:,} appended)")
         lines.append(f"Elapsed  : {summary['elapsed_s']:.3f} s")
-        return Colors.box("\n".join(lines), title="plong search")
+        _CliShared.emit_box(self.cli, "plong search", lines, enabled=is_verbose)
+        return summary
 
 
 @final
 class Viz(Command):
-    r"""Inspect any `plong` `.bacz` archive as Parquet tables or an interactive Cosmograph WebGL graph."""
+    r"""Inspect any `plong` `.bacz` archive as Parquet tables or an interactive Cosmograph WebGL graph.
+
+    Examples:
+        ```bash
+        # Open an interactive browser graph from any .bacz stage or pipe
+        plong viz pan.bacz
+        plong compact plasmids.fna | plong viz
+
+        # Save a standalone HTML viewer and Parquet node/link tables without opening a browser
+        plong viz clusters.bacz -o clusters.html --parquet-dir tables/ --no-open
+        ```
+    """
 
     @staticmethod
     def _load_visualizer_cls() -> Any:
@@ -833,12 +759,7 @@ class Viz(Command):
     def __call__(
         self,
         input: Annotated[
-            Path,
-            Arg(
-                positional=True,
-                block_tty="stdin",
-                help="Input `.bacz` archive (Stage 1–4, `SearchHits`, `QuotientGraphs`, or `-` for stdin).",
-            ),
+            Path, Arg(positional=True, block_tty="stdin", help="Input `.bacz` archive (any stage, or `-` for stdin).")
         ] = Path("-"),
         *,
         mode: Annotated[
@@ -940,12 +861,6 @@ class Viz(Command):
             "url": info["url"],
             "elapsed_s": round(time.perf_counter() - t_start, 6),
         }
-        if is_verbose and self.cli is not None:
-            self.cli.msg(self._format_summary(summary))
-        return summary
-
-    @staticmethod
-    def _format_summary(summary: dict[str, Any]) -> str:
         lines = [
             f"Input    : {summary['input']}",
             f"Detected : {summary['detected_stage']} ({summary['batch_type']})",
@@ -959,22 +874,31 @@ class Viz(Command):
         if summary["url"] is not None:
             lines.append(f"URL      : {summary['url']}")
         lines.append(f"Elapsed  : {summary['elapsed_s']:.3f} s")
-        return Colors.box("\n".join(lines), title="plong viz")
+        _CliShared.emit_box(self.cli, "plong viz", lines, enabled=is_verbose)
+        return summary
 
 
 @final
 class Tsv(Command):
-    r"""Export any `plong` `.bacz` archive to a tab-separated (`TSV`) file or `stdout` (`"-"`)."""
+    r"""Export any `plong` `.bacz` archive to a tab-separated (`TSV`) file or `stdout` (`"-"`).
+
+    Examples:
+        ```bash
+        # Print cluster assignments directly to your terminal
+        plong tsv clusters.bacz
+
+        # Export selected columns to a gzipped TSV file
+        plong tsv clusters.bacz -c plasmid,community_id,subtype_id,outbreak_id -o clusters.tsv.gz
+
+        # Inspect secondary tables (orfs, proteins, communities, edges)
+        plong tsv pan.bacz -t proteins -o proteins.tsv
+        ```
+    """
 
     def __call__(
         self,
         input: Annotated[
-            Path,
-            Arg(
-                positional=True,
-                block_tty="stdin",
-                help="Input `.bacz` archive (any `plong` stage, search hits, or `-` for stdin).",
-            ),
+            Path, Arg(positional=True, block_tty="stdin", help="Input `.bacz` archive (any stage, or `-` for stdin).")
         ] = Path("-"),
         *,
         output: Annotated[
@@ -1012,22 +936,30 @@ class Tsv(Command):
             summary = PlongTsv.export(
                 input, output, table=table, columns=columns, header=not no_header, na_rep=na, float_precision=precision
             )
-        if is_verbose and self.cli is not None:
-            box = "\n".join(
-                [
-                    f"Input    : {summary['input']}",
-                    f"Table    : {summary['batch_type']}.{summary['table']} ({len(summary['columns'])} cols)",
-                    f"Output   : {summary['output']} ({summary['bytes_written']:,} B)",
-                    f"Elapsed  : {summary['elapsed_s']:.3f} s",
-                ]
-            )
-            self.cli.msg(Colors.box(box, title="plong tsv"))
+        _CliShared.emit_box(
+            self.cli,
+            "plong tsv",
+            [
+                f"Input    : {summary['input']}",
+                f"Table    : {summary['batch_type']}.{summary['table']} ({len(summary['columns'])} cols)",
+                f"Output   : {summary['output']} ({summary['bytes_written']:,} B)",
+                f"Elapsed  : {summary['elapsed_s']:.3f} s",
+            ],
+            enabled=is_verbose,
+        )
         return summary
 
 
 @final
 class Info(Command):
-    r"""Display `plong` package metadata and version information."""
+    r"""Display `plong` package metadata and version information.
+
+    Examples:
+        ```bash
+        plong info
+        plong info --json
+        ```
+    """
 
     def __call__(self) -> dict[str, Any]:
         r"""Display and return resolved distribution metadata.
@@ -1051,6 +983,35 @@ class App:
         description="API-first Python library and CLI tool for plasmid classification and clustering.",
         commands=[Extract, Compact, Compare, Cluster, Search, Tsv, Viz, Info],
         enable_agent_flags=True,
+        examples=(
+            "```bash\n"
+            "# Cluster plasmids directly from FASTA into a TSV table\n"
+            "plong cluster plasmids.fna | plong tsv > clusters.tsv\n\n"
+            "# Open an interactive pan-graph in your browser without temporary files\n"
+            "plong compact plasmids.fna | plong viz\n\n"
+            "# Stream sequences from NCBI efetch through every stage while saving checkpoints\n"
+            "efetch -format fasta \\\n"
+            "  | plong extract -t circular | tee stage1.bacz \\\n"
+            "  | plong compact             | tee pan.bacz \\\n"
+            "  | plong compare \\\n"
+            "  | plong cluster \\\n"
+            "  | plong tsv -c plasmid,community_id,subtype_id,outbreak_id\n\n"
+            "# Screen compressed draft contigs against an existing Stage-2 database\n"
+            "cat draft_contigs.fna.zst | plong search pan.bacz --meta --batch-size 1024 | plong tsv\n"
+            "```"
+        ),
+        sections={
+            "notes": (
+                "Every stage reads from `stdin` and writes `.bacz` (or TSV for `plong tsv`) to `stdout` by default "
+                "when piped, while refusing to print binary `.bacz` output to an interactive terminal if `-o` is "
+                "omitted. Downstream commands (`compact`, `compare`, `cluster`) automatically run any earlier stages "
+                "when given raw FASTA files."
+            ),
+            "tips": (
+                "Pass `--json` for structured output, `--dry-run` to validate arguments before running, "
+                "or `--schema` / `--help-md` / `--skill` for machine-readable CLI specifications."
+            ),
+        },
     )
 
     def __new__(cls, *_args: object, **_kwargs: object) -> Never:

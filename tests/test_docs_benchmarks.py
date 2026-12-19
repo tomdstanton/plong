@@ -7,14 +7,16 @@ from pathlib import Path
 
 import pytest
 
-ASSETS_DIR = Path(__file__).resolve().parent.parent / "docs" / "assets" / "benchmarks"
+from plong.cli import App
 
-pytestmark = pytest.mark.skipif(
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ASSETS_DIR = REPO_ROOT / "docs" / "assets" / "benchmarks"
+
+
+@pytest.mark.skipif(
     importlib.util.find_spec("xy") is None,
     reason="xy is installed only in the docs dependency group",
 )
-
-
 class TestDocsBenchmarks:
     """Verify committed benchmark artifacts and interactive xy chart rendering."""
 
@@ -63,3 +65,28 @@ class TestDocsBenchmarks:
         assert '!!! info "Run Environment"' in env_md
         assert "Robinson-Foulds" in rf_md
         assert "russian_doll" in rd_md
+
+
+class TestDocsCliUsage:
+    """Verify live-generated CLI Usage Markdown reference and Zensical tab wiring."""
+
+    def test_cli_markdown_reference_and_docs_tab(self) -> None:
+        md = App.CLI.to_markdown()
+        for sub in ("extract", "compact", "compare", "cluster", "search", "tsv", "viz", "info"):
+            assert f"## `plong {sub}`" in md
+        assert "PosixPath" not in md
+        assert "WindowsPath" not in md
+        assert "| Argument | Type / Choices | Default | Description |" in md
+        assert "*required*" in md
+        assert "`'-'`" in md
+        assert '!!! note "Notes"' in md
+        assert '!!! tip "Tips"' in md
+        assert "**Examples**" in md
+
+        cli_md = REPO_ROOT / "docs" / "cli.md"
+        assert cli_md.is_file()
+        cli_md_text = cli_md.read_text(encoding="utf-8")
+        assert "App.CLI.to_markdown()" in cli_md_text
+        assert 'idprefix=""' in cli_md_text
+        zensical_cfg = (REPO_ROOT / "zensical.toml").read_text(encoding="utf-8")
+        assert '{ "CLI Usage" = "cli.md" }' in zensical_cfg
