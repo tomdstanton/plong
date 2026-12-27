@@ -1,0 +1,15 @@
+# Stable Rust compiler target flags and developer aliases for `plong-core`.
+# `justfile`, `bacon.toml`, `hatch_build.py`, and `Native` also set `RUSTC_WRAPPER=""`
+# so `sccache` never overrides Cargo incremental compilation.
+
+[target.aarch64-apple-darwin]
+rustflags = ["-Csplit-debuginfo=unpacked"]
+
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-Ctarget-cpu=x86-64-v3"]
+
+[alias]
+# Token-economic 1-line-per-diagnostic commands for agents and fast terminal checks
+qcheck = "check --manifest-path rust/Cargo.toml --all-targets --quiet --message-format=short"
+qlint = "clippy --manifest-path rust/Cargo.toml --all-targets --quiet --message-format=short -- -D warnings"
+qtest = "nextest run --manifest-path rust/Cargo.toml --profile agent --cargo-quiet --cargo-message-format=short"

@@ -19,11 +19,14 @@ flowchart LR
     ASM --> EXT
     FASTA["FASTA Files / stdin"] --> EXT
     EXT --> CMP["Compactor (PanPlasmids)"]
+    CMP --> PRI["PriorBuilder (PanPriors)"]
+    PRI --> ASM
     CMP --> PAIR["Comparator (PlasmidComparisons)"]
     PAIR --> CLU["Clusterer (PlasmidClusters)"]
     CMP --> SRCH["Searcher (SearchHits)"]
     EXT --> SRCH
     ASM --> TSV["PlongTsv / Visualizer"]
+    PRI --> TSV
     CLU --> TSV
     SRCH --> TSV
 ```
@@ -34,7 +37,8 @@ Every stage class subclasses baclib's `Tool` or `Pipeline`, so stages can be con
 
 Each stage defines a concrete columnar container backed by read-only contiguous NumPy buffers, paired with lightweight `View` cursors for row-level inspection:
 
-- **Stage 0 (`Assemblies` from [`PlasmidAssembler`][plong.assemble.PlasmidAssembler]):** bidirected contig assembly graphs storing unitig sequences, depths, [k-mer](https://en.wikipedia.org/wiki/K-mer) counts, [GFA](https://gfa-spec.github.io/GFA-spec/) overlap [CIGARs](https://en.wikipedia.org/wiki/Sequence_alignment#Representations), resolved walk paths, sample color sets, and per-plasmid names (`{sample}_p1`, `{sample}_p2`, ...).
+- **Stage 0 (`Assemblies` from [`PlasmidAssembler`][plong.assemble.PlasmidAssembler]):** bidirected contig assembly graphs resolved using a precomputed [`PanPriors`][plong.prior.PanPriors] pan-gene neighborhood prior and `plong-core` Rust kernels (`pl_assemble_*`), storing unitig sequences, depths, [k-mer](https://en.wikipedia.org/wiki/K-mer) counts, [GFA](https://gfa-spec.github.io/GFA-spec/) overlap [CIGARs](https://en.wikipedia.org/wiki/Sequence_alignment#Representations) (including `0M` syntenic dropout scaffolds), resolved walk paths, sample color sets, and per-plasmid names (`{sample}_p1`, `{sample}_p2`, ...).
+- **Pan-gene prior ([`PanPriors`][plong.prior.PanPriors] from [`PriorBuilder`][plong.prior.PriorBuilder]):** compact `.bacz`-serializable orthologous-family table storing representative proteins, directional $5'/3'$ Shannon entropies and empirical-Bayes specificities, top-4 pan-community co-membership weights, and ragged multi-hop ($h=1 \dots 6$) collinear/inverted transition log-odds compiled in parallel Rust (`pl_prior_build_transitions`).
 - **Stage 1 (`Genomes` from [`Extractor`][plong.extract.Extractor]):** per-plasmid [open reading frame](https://en.wikipedia.org/wiki/Open_reading_frame) intervals, coding DNA tapes, circularity flags, and bidirected gene-adjacency graphs in [Compressed Sparse Row](https://en.wikipedia.org/wiki/Sparse_matrix#Compressed_sparse_row_(CSR,_CRS_or_Yale_format)) (CSR) layout.
 - **Stage 2 ([`PanPlasmids`][plong.compact.PanPlasmids] from [`Compactor`][plong.compact.Compactor]):** replaces per-plasmid DNA copies with indices into three shared cohort catalogs—keyframe-compressed `CodonDeltas` alleles, deduplicated protein sequences, and a sparse CSR [BLOSUM62](https://en.wikipedia.org/wiki/BLOSUM) protein homology matrix $H$—alongside per-protein neighbor-consistency conservation weights $c_u \in [0, 1]$.
 - **Stage 3 ([`PlasmidComparisons`][plong.compare.PlasmidComparisons] from [`Comparator`][plong.compare.Comparator]):** sparse pairwise comparison rows pairing nested [`Decomps`][plong.compare.Decomps] (backbone similarity, directional containment, cargo similarity, synteny, inversions, and indel blocks) and [`Divergences`][plong.compare.Divergences] (aligned codons, nucleotide differences, indel bases, dN, dS, and coding [ANI](https://en.wikipedia.org/wiki/Average_nucleotide_identity)), plus optional 1-to-1 matched gene index arrays.
@@ -42,6 +46,10 @@ Each stage defines a concrete columnar container backed by read-only contiguous 
 - **Contig screening ([`SearchHits`][plong.search.SearchHits] from [`Searcher`][plong.search.Searcher]):** query-vs-database alignments against a Stage-2 `PanPlasmids` database without rebuilding the reference catalog.
 
 ## Key Algorithmic Choices
+
+### `plong-core` Rust kernels & pan-gene-guided assembly
+
+Compute-intensive pan-prior compilation and assembly-graph resolution run inside `plong-core` (`rust/src/`, compiled into `_plong_core` via `hatch_build.py` and exposed exclusively through `@final class Native*` namespaces in `src/plong/_native/` with `PlBuf` zero-copy ownership transfer and a `PLONG_THREADS`-aware Rayon pool). [`PriorBuilder`][plong.prior.PriorBuilder] collapses homologous proteins on `PanPlasmids.homology` and precomputes directional pole entropies, specificities, and multi-hop transitions; [`PlasmidAssembler`][plong.assemble.PlasmidAssembler] maps unitig ORFs to `PanPriors`, extracts cDBG repeat corridors and cross-contig PE/long-read pole links, solves capacitated $2V$ physical contig-end matching with tie-margin gating, contracts confident corridors and tip micro-assemblies in parallel Rust, and groups unclosed syntenic dropouts via `0M` scaffold edges.
 
 ### Neighbor-consistency backbone weighting
 

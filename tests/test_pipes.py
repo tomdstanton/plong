@@ -295,28 +295,31 @@ class TestPlongPipes:
         gfa = tmp_path / "sample.gfa"
         BioIO.write(gfa, Assemblies.from_seqs(Seqs.from_parts([b"u0"], [seq]), circular=[True]), fmt="gfa")
 
-        # TTY guards on fetch & assemble
+        # TTY guards on fetch, prior & assemble
         for argv, in_tty, out_tty in (
             (["fetch"], False, True),
-            (["assemble"], True, False),
-            (["assemble", str(gfa)], False, True),
+            (["prior"], True, False),
+            (["assemble", str(pan_path)], True, False),
+            (["assemble", str(pan_path), str(gfa)], False, True),
         ):
             with pytest.raises(SystemExit) as exc:
                 _PipeFixture.run_piped(monkeypatch, argv, stdin_tty=in_tty, stdout_tty=out_tty)
             assert exc.value.code == 2
 
-        # Standalone `--long <gfa> -o <file>` succeeds even when stdin & stdout are TTYs
+        # Standalone `plong assemble <db> --long <gfa> -o <file>` succeeds even when stdin & stdout are TTYs
+        prior_path = tmp_path / "prior.bacz"
+        App.main(["prior", str(pan_path), "-o", str(prior_path)])
         asm_out = tmp_path / "standalone_long.bacz"
         _PipeFixture.run_piped(
             monkeypatch,
-            ["assemble", "--long", str(gfa), "-o", str(asm_out)],
+            ["assemble", str(prior_path), "--long", str(gfa), "-o", str(asm_out)],
             stdin_tty=True,
             stdout_tty=True,
         )
         assert asm_out.is_file() and len(Archive.load(asm_out)) == 1
 
-        # End-to-end pipe: `plong assemble <gfa> | plong search <pan.bacz> | plong tsv`
-        b_asm = _PipeFixture.run_piped(monkeypatch, ["assemble", str(gfa), "-d", str(pan_path)], b"")
+        # End-to-end pipe: `plong assemble <prior.bacz> <gfa> | plong search <pan.bacz> | plong tsv`
+        b_asm = _PipeFixture.run_piped(monkeypatch, ["assemble", str(prior_path), str(gfa)], b"")
         b_hits = _PipeFixture.run_piped(
             monkeypatch,
             ["search", str(pan_path), "--min-prefilter-sim", "0.0", "--min-gain", "0.0"],

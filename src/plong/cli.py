@@ -1,9 +1,10 @@
 r"""Command-line interface for plong powered by [pyclio](https://github.com/tomdstanton/clio).
 
-Exposes ten subcommands on [`App.CLI`][plong.cli.App]:
+Exposes eleven subcommands on [`App.CLI`][plong.cli.App]:
 
 - [`Fetch`][plong.cli.Fetch] (`plong fetch`): fetch filtered [PLSDB](https://ccb-microbe.cs.uni-saarland.de/plsdb2025/) 2025 plasmid sequences as `Seqs` `.bacz` or [FASTA](https://en.wikipedia.org/wiki/FASTA_format).
-- [`Assemble`][plong.cli.Assemble] (`plong assemble`): Stage-0 plasmid assembly from reads or [GFA](https://gfa-spec.github.io/GFA-spec/) into `Assemblies` `.bacz`.
+- [`Prior`][plong.cli.Prior] (`plong prior`): compile a Stage-2 `PanPlasmids` database into a `PanPriors` synteny-prior `.bacz`.
+- [`Assemble`][plong.cli.Assemble] (`plong assemble`): Stage-0 pan-gene-guided plasmid assembly into `Assemblies` `.bacz`.
 - [`Extract`][plong.cli.Extract] (`plong extract`): predict open reading frames (ORFs) and save Stage-1 `Genomes` `.bacz`.
 - [`Compact`][plong.cli.Compact] (`plong compact`): deduplicate alleles and proteins and build Stage-2 `PanPlasmids` `.bacz`.
 - [`Compare`][plong.cli.Compare] (`plong compare`): align plasmid gene orders and compute Stage-3 `PlasmidComparisons` `.bacz`.
@@ -41,6 +42,7 @@ from plong.compare import Comparator
 from plong.extract import Extractor
 from plong.io import Archive, StageEvent
 from plong.pipeline import PlongPipeline
+from plong.prior import PriorBuilder
 from plong.search import Searcher
 from plong.tsv import PlongTsv
 
@@ -87,6 +89,30 @@ class _CliShared:
     def emit_box(cli: Cli | None, title: str, lines: Sequence[str], *, enabled: bool) -> None:
         if enabled and cli is not None:
             cli.msg(Colors.box("\n".join(lines), title=title))
+
+    @classmethod
+    def finish_archive(
+        cls,
+        cli: Cli | None,
+        title: str,
+        t0: float,
+        summary: dict[str, Any],
+        lines: Sequence[str],
+        *,
+        enabled: bool,
+    ) -> dict[str, Any]:
+        out = {**summary, "elapsed_s": round(time.perf_counter() - t0, 6)}
+        cls.emit_box(
+            cli,
+            title,
+            [
+                *lines,
+                f"Archive  : {out['output']} ({out['size_bytes']:,} bytes)",
+                f"Elapsed  : {out['elapsed_s']:.3f} s",
+            ],
+            enabled=enabled,
+        )
+        return out
 
     @classmethod
     @contextmanager
@@ -191,63 +217,119 @@ class Fetch(Command):
 
 
 @final
-class Assemble(Command):
-    r"""Stage 0: Assemble plasmids from short/long/hybrid reads or a `.gfa` graph into an `Assemblies` `.bacz`."""
+class Prior(Command):
+    r"""Compile Stage-2 `PanPlasmids` (or earlier inputs) into a precomputed `PanPriors` `.bacz`."""
 
     def __call__(
         self,
         inputs: Annotated[
             tuple[Path, ...] | list[Path],
-            Arg(positional=True, block_tty="stdin", help="Short/long reads (R1 [R2]), `.gfa`, `.bacz`, or `-`."),
+            Arg(positional=True, block_tty="stdin", help="Stage-2/1 `.bacz`, FASTA inputs, or `-` for stdin."),
+        ] = (Path("-"),),
+        *,
+        output: Annotated[
+            Path, Arg(short="-o", group="Outputs", block_tty="stdout", help="`PanPriors` `.bacz` output or `-`.")
+        ] = Path("-"),
+        min_similarity: Annotated[float, Arg(group="Prior Model", help="Leiden CPM similarity cutoff.")] = 0.80,
+        max_hops: Annotated[int, Arg(group="Prior Model", help="Maximum multi-hop gene-order window.")] = 6,
+        hop_decay: Annotated[float, Arg(group="Prior Model", help="Geometric per-hop weight decay.")] = 0.65,
+        inv_discount: Annotated[
+            float, Arg(group="Prior Model", help="Attenuation for inverted pole transitions.")
+        ] = 0.45,
+        community_resolution: Annotated[
+            float, Arg(group="Prior Model", help="CPM resolution for pan-communities.")
+        ] = 0.25,
+        topology: Annotated[
+            Literal["auto", "circular", "linear"], Arg(short="-t", group="Inputs", help="FASTA topology.")
+        ] = "auto",
+        per_file: Annotated[
+            bool, Arg(group="Inputs", help="Group all contigs in each FASTA into one plasmid.")
+        ] = False,
+        gene_finder: Annotated[GeneFinder, Arg(group="Gene Prediction")] = _CliShared.DEFAULT_GENE_FINDER,
+    ) -> dict[str, Any]:
+        r"""Compile orthologous-family synteny transitions and write [`PanPriors`][plong.prior.PanPriors] to `output`."""
+        t0 = time.perf_counter()
+        is_verbose = self.cli is not None and self.cli.verbose
+        pipe = PlongPipeline(
+            extractor=Extractor(gene_finder=gene_finder, circular=_CliShared.TOPOLOGY_MAP[topology], per_file=per_file)
+        )
+        pb = PriorBuilder(
+            min_similarity=min_similarity,
+            max_hops=max_hops,
+            hop_decay=hop_decay,
+            inv_discount=inv_discount,
+            community_resolution=community_resolution,
+        )
+        with _CliShared.live_status(
+            self.cli,
+            "prior · compiling pan-gene transitions...",
+            is_verbose=is_verbose,
+            is_stdout=Archive.is_stdout(output),
+        ) as (on_prog, on_stg):
+            priors = pipe.run_files(
+                inputs, target_stage="priors", prior_builder=pb, on_stage=on_stg, on_progress=on_prog
+            )
+            if on_prog is not None:
+                on_prog(f"saving · writing {output}...")
+            size_bytes = Archive.save_atomic(priors, output)
+        summary = {
+            "n_source_plasmids": priors.num_source_plasmids,
+            "n_families": priors.num_families,
+            "n_transitions": priors.num_transitions,
+            "n_communities": priors.num_communities,
+            "max_hops": priors.max_hops,
+            "output": str(output),
+            "size_bytes": size_bytes,
+        }
+        return _CliShared.finish_archive(
+            self.cli,
+            "plong prior",
+            t0,
+            summary,
+            [
+                f"Families : {summary['n_families']:,} ({summary['n_transitions']:,} transitions, {summary['n_communities']:,} communities)",
+                f"Cohort   : {summary['n_source_plasmids']:,} source plasmids (max_hops={summary['max_hops']})",
+            ],
+            enabled=is_verbose,
+        )
+
+
+@final
+class Assemble(Command):
+    r"""Stage 0: Pan-gene-graph-guided plasmid assembly into an `Assemblies` `.bacz`."""
+
+    def __call__(
+        self,
+        database: Annotated[
+            Path, Arg(positional=True, block_tty="stdin", help="`PanPriors` or `PanPlasmids` `.bacz`, or `-`.")
+        ],
+        inputs: Annotated[
+            tuple[Path, ...] | list[Path],
+            Arg(positional=True, block_tty="stdin", help="Reads (R1 [R2]), `.gfa`, `.bacz`, or `-`."),
         ] = (),
         *,
         output: Annotated[
-            Path,
-            Arg(
-                short="-o",
-                group="Outputs",
-                block_tty="stdout",
-                help="Stage-0 `Assemblies` `.bacz` output path, or `-` for stdout.",
-            ),
+            Path, Arg(short="-o", group="Outputs", block_tty="stdout", help="`Assemblies` `.bacz` or `-`.")
         ] = Path("-"),
-        db: Annotated[
-            Path | None, Arg(short="-d", group="Database", help="Optional Stage-2 `PanPlasmids` `.bacz` database.")
-        ] = None,
         long: Annotated[
-            Path | None,
-            Arg(group="Inputs", block_tty="stdin", help="Optional long-read FASTQ, FASTA, `.bacz`, or `.gfa` graph."),
+            Path | None, Arg(group="Inputs", block_tty="stdin", help="Optional long reads or `.gfa` graph.")
         ] = None,
         interleaved: Annotated[
-            Literal["auto", "true", "false"],
-            Arg(group="Inputs", help="Single-file interleaved paired-end detection."),
+            Literal["auto", "true", "false"], Arg(group="Inputs", help="Interleaved PE detection.")
         ] = "auto",
         sample: Annotated[str | None, Arg(short="-s", group="Inputs", help="Explicit sample identifier.")] = None,
         mode: Annotated[
-            Literal["auto", "short", "long"],
-            Arg(group="Assembly", help="Assembly regime (`auto` infers short, long, or hybrid from inputs)."),
+            Literal["auto", "short", "long"], Arg(group="Assembly", help="Assembly regime (`auto`/`short`/`long`).")
         ] = "auto",
         hybrid_mode: Annotated[
             Literal["auto", "bridge", "long_first"],
-            Arg(group="Assembly", help="Hybrid strategy (`bridge` for R9.4 reads, `long_first` for Q20+ reads)."),
+            Arg(group="Assembly", help="Hybrid strategy (`bridge` or `long_first`)."),
         ] = "auto",
-        bait: Annotated[
-            bool, Arg(group="Assembly", help="Pre-filter reads with a Stage-2 `BloomFilter` (requires `-d`).")
-        ] = False,
-        db_only: Annotated[
-            bool, Arg(group="Assembly", help="Retain only Stage-2-matched plasmids (drop novel circular replicons).")
-        ] = False,
         max_plasmid_bp: Annotated[int, Arg(group="Assembly", help="Maximum retained plasmid size in bp.")] = 350_000,
-        reference_guided: Annotated[
-            bool, Arg(group="Assembly", help="Resolve walks with `PostmanWalker` guided by Stage-2 (`-d`).")
-        ] = False,
-        polisher_rounds: Annotated[
-            int, Arg(group="Assembly", help="Short-read polishing rounds in hybrid and `.gfa` modes (0 disables).")
-        ] = 2,
+        polisher_rounds: Annotated[int, Arg(group="Assembly", help="Short-read polishing rounds (0 disables).")] = 2,
         no_rescue: Annotated[
-            bool, Arg(group="Assembly", help="Skip unmapped short-read rescue of small plasmids in long-first mode.")
+            bool, Arg(group="Assembly", help="Skip unmapped short-read rescue in long-first mode.")
         ] = False,
-        fasta: Annotated[Path | None, Arg(group="Outputs", help="Optional spelled plasmid FASTA output path.")] = None,
-        gfa: Annotated[Path | None, Arg(group="Outputs", help="Optional plasmid GFA graph output path.")] = None,
         assembler: Annotated[Assembler, Arg(group="Short-Read cDBG Assembly")] = _CliShared.DEFAULT_ASSEMBLER,
         mdbg: Annotated[SeederAssembler, Arg(prefix="mdbg", group="Long-Read mDBG Assembly")] = _CliShared.DEFAULT_MDBG,
     ) -> dict[str, Any]:
@@ -260,10 +342,7 @@ class Assemble(Command):
             mdbg=mdbg,
             mode=mode,
             hybrid_mode=hybrid_mode,
-            bait=bait,
-            db_only=db_only,
             max_plasmid_bp=max_plasmid_bp,
-            reference_guided=reference_guided,
             polisher_rounds=polisher_rounds,
             rescue_unmapped_short=not no_rescue,
         )
@@ -271,31 +350,27 @@ class Assemble(Command):
             self.cli, "assemble · assembling plasmids...", is_verbose=is_verbose, is_stdout=Archive.is_stdout(output)
         ) as (on_prog, on_stg):
             metrics = PlongPipeline.assemble_files(
+                database,
                 eff_inputs,
                 output,
                 assembler=pa,
                 long_reads=long,
-                db=db,
                 sample=sample,
                 interleaved=_CliShared.INTERLEAVED_MAP[interleaved],
-                fasta=fasta,
-                gfa=gfa,
                 on_stage=on_stg,
                 on_progress=on_prog,
             )
-        summary = {**metrics, "elapsed_s": round(time.perf_counter() - t0, 6)}
-        _CliShared.emit_box(
+        return _CliShared.finish_archive(
             self.cli,
             "plong assemble",
+            t0,
+            metrics,
             [
-                f"Plasmids : {summary['n_plasmids']:,} ({summary['n_unitigs']:,} unitigs, {summary['total_bp']:,} bp)",
-                f"Graph    : {summary['n_edges']:,} links, {summary['n_walks']:,} walks",
-                f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
-                f"Elapsed  : {summary['elapsed_s']:.3f} s",
+                f"Plasmids : {metrics['n_plasmids']:,} ({metrics['n_unitigs']:,} unitigs, {metrics['total_bp']:,} bp)",
+                f"Graph    : {metrics['n_edges']:,} links, {metrics['n_walks']:,} walks",
             ],
             enabled=is_verbose,
         )
-        return summary
 
 
 @final
@@ -374,19 +449,18 @@ class Extract(Command):
             if on_prog is not None:
                 on_prog(f"Extracted {summary['n_plasmids']:,} plasmids ({summary['n_orfs']:,} ORFs) -> {output}")
 
-        _CliShared.emit_box(
+        return _CliShared.finish_archive(
             self.cli,
             "plong extract",
+            t_start,
+            summary,
             [
                 f"Plasmids : {summary['n_plasmids']:,} ({summary['n_circular']:,} circular, {summary['n_zero_orf']:,} 0-ORF)",
                 f"ORFs     : {summary['n_orfs']:,} ({summary['n_edges']:,} synteny edges)",
                 f"Total bp : {summary['total_bp']:,} bp",
-                f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
-                f"Elapsed  : {summary['elapsed_s']:.3f} s",
             ],
             enabled=is_verbose,
         )
-        return summary
 
 
 @final
@@ -401,43 +475,32 @@ class Compact(Command):
         ] = (Path("-"),),
         *,
         output: Annotated[
-            Path,
-            Arg(
-                short="-o", group="Outputs", block_tty="stdout", help="Stage-2 `.bacz` output path, or `-` for stdout."
-            ),
+            Path, Arg(short="-o", group="Outputs", block_tty="stdout", help="Stage-2 `.bacz` or `-`.")
         ] = Path("-"),
         base: Annotated[
             Path | None,
-            Arg(
-                short="-b",
-                group="Incremental Compaction",
-                block_tty="stdin",
-                help="Existing Stage-2 `.bacz` archive to extend (or `-` for stdin).",
-            ),
+            Arg(short="-b", group="Incremental Compaction", block_tty="stdin", help="Stage-2 `.bacz` to extend."),
         ] = None,
         on_duplicate: Annotated[
-            Literal["error", "skip", "keep"],
-            Arg(group="Incremental Compaction", help="Duplicate plasmid-name policy against `--base` and inputs."),
+            Literal["error", "skip", "keep"], Arg(group="Incremental Compaction", help="Duplicate plasmid-name policy.")
         ] = "error",
         min_aa_identity: Annotated[
-            float, Arg(group="Homology & Compression", help="Minimum amino-acid identity for BLOSUM62 homology edges.")
+            float, Arg(group="Homology & Compression", help="Min AA identity for homology edges.")
         ] = 0.35,
         min_aa_coverage: Annotated[
-            float, Arg(group="Homology & Compression", help="Minimum bidirectional amino-acid span coverage.")
+            float, Arg(group="Homology & Compression", help="Min bidirectional AA coverage.")
         ] = 0.70,
         max_homologs: Annotated[
-            int, Arg(group="Homology & Compression", help="Maximum homologous neighbors retained per protein row.")
+            int, Arg(group="Homology & Compression", help="Max homologous neighbors per protein.")
         ] = 64,
         keyframe_similarity: Annotated[
-            float, Arg(group="Homology & Compression", help="Minimum similarity for `CodonDeltas` keyframe hints.")
+            float, Arg(group="Homology & Compression", help="Min similarity for `CodonDeltas` keyframes.")
         ] = 0.80,
         topology: Annotated[
             Literal["auto", "circular", "linear"],
-            Arg(short="-t", group="Topology & Grouping", help="Contig topology policy when extracting FASTA inputs."),
+            Arg(short="-t", group="Topology & Grouping", help="FASTA contig topology."),
         ] = "auto",
-        per_file: Annotated[
-            bool, Arg(group="Topology & Grouping", help="Group all contigs in each FASTA file into one plasmid.")
-        ] = False,
+        per_file: Annotated[bool, Arg(group="Topology & Grouping", help="Group all contigs per FASTA file.")] = False,
         gene_finder: Annotated[GeneFinder, Arg(group="Gene Prediction")] = _CliShared.DEFAULT_GENE_FINDER,
     ) -> dict[str, Any]:
         r"""Run Stage-2 compaction and write the resulting [`PanPlasmids`][plong.compact.PanPlasmids] archive."""
@@ -482,21 +545,19 @@ class Compact(Command):
             "homology_nnz": pan.homology.nnz,
             "output": str(output),
             "size_bytes": size_bytes,
-            "elapsed_s": round(time.perf_counter() - t_start, 6),
         }
-        _CliShared.emit_box(
+        return _CliShared.finish_archive(
             self.cli,
             "plong compact",
+            t_start,
+            summary,
             [
                 f"Plasmids : {summary['n_plasmids']:,} ({summary['n_orfs']:,} ORFs, {summary['n_edges']:,} edges)",
                 f"Alleles  : {summary['n_alleles']:,} unique ({summary['n_keyframes']:,} keyframes)",
                 f"Proteins : {summary['n_proteins']:,} unique (H nnz={summary['homology_nnz']:,})",
-                f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
-                f"Elapsed  : {summary['elapsed_s']:.3f} s",
             ],
             enabled=is_verbose,
         )
-        return summary
 
 
 @final
@@ -511,36 +572,29 @@ class Compare(Command):
         ] = (Path("-"),),
         *,
         output: Annotated[
-            Path,
-            Arg(
-                short="-o", group="Outputs", block_tty="stdout", help="Stage-3 `.bacz` output path, or `-` for stdout."
-            ),
+            Path, Arg(short="-o", group="Outputs", block_tty="stdout", help="Stage-3 `.bacz` or `-`.")
         ] = Path("-"),
         queries: Annotated[
-            list[str] | None,
-            Arg(short="-q", group="Query Selection", help="Optional query plasmid accession name(s) to compare."),
+            list[str] | None, Arg(short="-q", group="Query Selection", help="Optional query plasmid names.")
         ] = None,
         min_prefilter_sim: Annotated[
-            float, Arg(group="Prefilter & Alignment", help="Minimum max-containment overlap for candidate pairs.")
+            float, Arg(group="Prefilter & Alignment", help="Min max-containment overlap.")
         ] = 0.10,
         max_candidates: Annotated[
-            int, Arg(group="Prefilter & Alignment", help="Maximum prefilter neighbors per plasmid (0 disables cap).")
+            int, Arg(group="Prefilter & Alignment", help="Max prefilter neighbors (0=cap off).")
         ] = 256,
         min_similarity: Annotated[
-            float, Arg(group="Prefilter & Alignment", help="Minimum max(backbone, containment, cargo) to retain.")
+            float, Arg(group="Prefilter & Alignment", help="Min max(bb, cont, cargo) to retain.")
         ] = 0.0,
-        min_gain: Annotated[
-            float, Arg(group="Prefilter & Alignment", help="Minimum `SparseFAQ` marginal gain threshold.")
-        ] = 0.25,
+        min_gain: Annotated[float, Arg(group="Prefilter & Alignment", help="Min `SparseFAQ` marginal gain.")] = 0.25,
         kappa: Annotated[
-            float | None,
-            Arg(group="Codon Divergence", help="Kimura transition/transversion ratio (`None` estimates empirically)."),
+            float | None, Arg(group="Codon Divergence", help="Kimura ts/tv ratio (`None`=estimate).")
         ] = 2.0,
         no_jukes_cantor: Annotated[
-            bool, Arg(group="Codon Divergence", help="Disable Jukes-Cantor correction on `dn` and `ds`.")
+            bool, Arg(group="Codon Divergence", help="Disable Jukes-Cantor correction.")
         ] = False,
         no_alignments: Annotated[
-            bool, Arg(group="Outputs", help="Omit per-pair ragged 1-to-1 `(query_nodes, target_nodes)` arrays.")
+            bool, Arg(group="Outputs", help="Omit ragged `(query_nodes, target_nodes)` arrays.")
         ] = False,
     ) -> dict[str, Any]:
         r"""Run Stage-3 plasmid comparison and write [`PlasmidComparisons`][plong.compare.PlasmidComparisons] to `output`."""
@@ -586,21 +640,19 @@ class Compare(Command):
             "stored_alignments": len(comparisons.query_nodes),
             "output": str(output),
             "size_bytes": size_bytes,
-            "elapsed_s": round(time.perf_counter() - t_start, 6),
         }
-        _CliShared.emit_box(
+        return _CliShared.finish_archive(
             self.cli,
             "plong compare",
+            t_start,
+            summary,
             [
                 f"Plasmids : {summary['n_plasmids']:,} ({summary['n_pairs']:,} compared pairs)",
                 f"Matches  : {summary['n_matched_orthologs']:,} orthologs (mean backbone={summary['mean_backbone_sim']:.3f})",
                 f"Signals  : {summary['n_identical_pairs']:,} identical-allele, {summary['n_inversion_pairs']:,} inversion pairs",
-                f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
-                f"Elapsed  : {summary['elapsed_s']:.3f} s",
             ],
             enabled=is_verbose,
         )
-        return summary
 
 
 @final
@@ -615,41 +667,18 @@ class Cluster(Command):
         ] = (Path("-"),),
         *,
         output: Annotated[
-            Path,
-            Arg(
-                short="-o", group="Outputs", block_tty="stdout", help="Stage-4 `.bacz` output path, or `-` for stdout."
-            ),
+            Path, Arg(short="-o", group="Outputs", block_tty="stdout", help="Stage-4 `.bacz` or `-`.")
         ] = Path("-"),
-        min_backbone_sim: Annotated[
-            float, Arg(group="Communities", help="Minimum symmetric `backbone_sim` edge for Tier-1 clustering.")
-        ] = 0.30,
-        community_resolution: Annotated[
-            float, Arg(group="Communities", help="CPM density resolution for Tier-1 backbone communities.")
-        ] = 0.30,
-        fragment_containment: Annotated[
-            float, Arg(group="Communities", help="Minimum asymmetric containment for fragments and cointegrates.")
-        ] = 0.70,
-        min_subtype_sim: Annotated[
-            float, Arg(group="Subtypes", help="Minimum synteny-weighted similarity for Tier-2 structural subtypes.")
-        ] = 0.80,
-        subtype_resolution: Annotated[
-            float, Arg(group="Subtypes", help="CPM density resolution for Tier-2 structural subtypes.")
-        ] = 0.55,
-        max_subtype_inversions: Annotated[
-            int, Arg(group="Subtypes", help="Maximum strand inversions allowed within one structural subtype.")
-        ] = 1,
-        max_subtype_indels: Annotated[
-            int | None, Arg(group="Subtypes", help="Optional maximum gene-block indels allowed within one subtype.")
-        ] = None,
-        max_outbreak_snps: Annotated[
-            int, Arg(group="Outbreaks", help="Maximum coding nucleotide differences allowed in one outbreak clone.")
-        ] = 15,
-        max_outbreak_ds: Annotated[
-            float | None, Arg(group="Outbreaks", help="Optional maximum synonymous rate (`ds`) for outbreak clones.")
-        ] = None,
-        outbreak_resolution: Annotated[
-            float, Arg(group="Outbreaks", help="CPM density resolution on SNP-decay weights for Tier-3 clones.")
-        ] = 0.50,
+        min_backbone_sim: Annotated[float, Arg(group="Communities", help="Min `backbone_sim` for Tier-1.")] = 0.30,
+        community_resolution: Annotated[float, Arg(group="Communities", help="CPM resolution for Tier-1.")] = 0.30,
+        fragment_containment: Annotated[float, Arg(group="Communities", help="Min containment for fragments.")] = 0.70,
+        min_subtype_sim: Annotated[float, Arg(group="Subtypes", help="Min synteny-weighted similarity.")] = 0.80,
+        subtype_resolution: Annotated[float, Arg(group="Subtypes", help="CPM resolution for Tier-2 subtypes.")] = 0.55,
+        max_subtype_inversions: Annotated[int, Arg(group="Subtypes", help="Max inversions per subtype.")] = 1,
+        max_subtype_indels: Annotated[int | None, Arg(group="Subtypes", help="Optional max gene-block indels.")] = None,
+        max_outbreak_snps: Annotated[int, Arg(group="Outbreaks", help="Max coding SNPs per outbreak clone.")] = 15,
+        max_outbreak_ds: Annotated[float | None, Arg(group="Outbreaks", help="Optional max `ds` per clone.")] = None,
+        outbreak_resolution: Annotated[float, Arg(group="Outbreaks", help="CPM resolution for Tier-3 clones.")] = 0.50,
         seed: Annotated[int, Arg(group="Communities", help="Random seed for reproducible Leiden clustering.")] = 42,
     ) -> dict[str, Any]:
         r"""Run Stage-4 3-tier plasmid clustering and write [`PlasmidClusters`][plong.cluster.PlasmidClusters] to `output`."""
@@ -694,21 +723,19 @@ class Cluster(Command):
             "largest_community": int(clusters.lengths.max()) if n_comm else 0,
             "output": str(output),
             "size_bytes": size_bytes,
-            "elapsed_s": round(time.perf_counter() - t_start, 6),
         }
-        _CliShared.emit_box(
+        return _CliShared.finish_archive(
             self.cli,
             "plong cluster",
+            t_start,
+            summary,
             [
                 f"Plasmids : {summary['n_plasmids']:,} (largest community={summary['largest_community']:,})",
                 f"Tiers    : {summary['n_communities']:,} communities -> {summary['n_subtypes']:,} subtypes -> {summary['n_outbreaks']:,} outbreaks",
                 f"Roles    : {summary['n_singletons']:,} singletons, {summary['n_fragments']:,} fragments, {summary['n_cointegrates']:,} cointegrates, {summary['n_hubs']:,} hubs",
-                f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
-                f"Elapsed  : {summary['elapsed_s']:.3f} s",
             ],
             enabled=is_verbose,
         )
-        return summary
 
 
 @final
@@ -752,43 +779,26 @@ class Search(Command):
             Arg(group="Database Update", help="Duplicate query-name policy when appending matched queries."),
         ] = "skip",
         min_plasmid_coverage: Annotated[
-            float, Arg(group="Plasmid Classification", help="Min fraction of query genes aligned for a plasmid match.")
+            float, Arg(group="Plasmid Classification", help="Min query-gene coverage.")
         ] = 0.50,
         min_plasmid_sim: Annotated[
-            float, Arg(group="Plasmid Classification", help="Min similarity/containment required for a plasmid match.")
+            float, Arg(group="Plasmid Classification", help="Min similarity/containment.")
         ] = 0.30,
-        min_prefilter_sim: Annotated[
-            float,
-            Arg(group="Prefilter & Alignment", help="Minimum prefilter max-containment overlap for candidate pairs."),
-        ] = 0.05,
+        min_prefilter_sim: Annotated[float, Arg(group="Prefilter & Alignment", help="Min prefilter overlap.")] = 0.05,
         max_candidates: Annotated[
-            int,
-            Arg(group="Prefilter & Alignment", help="Maximum candidate database targets per query (0 disables cap)."),
+            int, Arg(group="Prefilter & Alignment", help="Max candidate targets (0=cap off).")
         ] = 128,
         min_similarity: Annotated[
-            float,
-            Arg(group="Prefilter & Alignment", help="Minimum post-alignment similarity/coverage to retain a hit."),
+            float, Arg(group="Prefilter & Alignment", help="Min similarity to retain a hit.")
         ] = 0.0,
-        min_matched_genes: Annotated[
-            int,
-            Arg(group="Prefilter & Alignment", help="Minimum aligned homologous genes required to retain a hit."),
-        ] = 1,
-        min_gain: Annotated[
-            float,
-            Arg(group="Prefilter & Alignment", help="Minimum `SparseFAQ` marginal gain threshold."),
-        ] = 0.25,
+        min_matched_genes: Annotated[int, Arg(group="Prefilter & Alignment", help="Min aligned genes per hit.")] = 1,
+        min_gain: Annotated[float, Arg(group="Prefilter & Alignment", help="Min `SparseFAQ` marginal gain.")] = 0.25,
         topology: Annotated[
-            Literal["auto", "circular", "linear"],
-            Arg(short="-t", group="Query Extraction", help="Contig topology policy when extracting FASTA queries."),
+            Literal["auto", "circular", "linear"], Arg(short="-t", group="Query Extraction", help="FASTA topology.")
         ] = "auto",
-        per_file: Annotated[
-            bool,
-            Arg(group="Query Extraction", help="Group all contigs in each query FASTA file into one record."),
-        ] = False,
+        per_file: Annotated[bool, Arg(group="Query Extraction", help="Group all contigs per query FASTA.")] = False,
         gene_finder: Annotated[GeneFinder, Arg(group="Gene Prediction")] = _CliShared.DEFAULT_GENE_FINDER,
-        batch_size: Annotated[
-            int, Arg(group="Streaming", help="Stream query chunks of this size to `.bacz` (0 runs full-batch).")
-        ] = 0,
+        batch_size: Annotated[int, Arg(group="Streaming", help="Stream query chunks of this size (0=full-batch).")] = 0,
     ) -> dict[str, Any]:
         r"""Search `inputs` against `database` and write [`SearchHits`][plong.search.SearchHits] to `output`."""
         t_start = time.perf_counter()
@@ -823,25 +833,22 @@ class Search(Command):
                 on_stage=on_stg,
                 on_progress=on_prog,
             )
-            summary = {**metrics, "output": str(output), "elapsed_s": round(time.perf_counter() - t_start, 6)}
             if on_prog is not None:
                 on_prog(
-                    f"Searched {summary['n_queries']:,} queries ({summary['n_plasmid_matches']:,} plasmid matches, "
-                    f"{summary['n_hits']:,} hits) -> {output}"
+                    f"Searched {metrics['n_queries']:,} queries ({metrics['n_plasmid_matches']:,} plasmid matches, "
+                    f"{metrics['n_hits']:,} hits) -> {output}"
                 )
         lines = [
-            f"Queries  : {summary['n_queries']:,} ({summary['n_plasmid_matches']:,} plasmid matches, "
-            f"{summary['n_mobile_only']:,} mobile-only)",
-            f"Hits     : {summary['n_hits']:,} against {summary['n_targets']:,} database plasmids",
-            f"Archive  : {summary['output']} ({summary['size_bytes']:,} bytes)",
+            f"Queries  : {metrics['n_queries']:,} ({metrics['n_plasmid_matches']:,} plasmid matches, {metrics['n_mobile_only']:,} mobile-only)",
+            f"Hits     : {metrics['n_hits']:,} against {metrics['n_targets']:,} database plasmids",
         ]
-        if summary["dump_queries"] is not None:
-            lines.append(f"Dumped   : {summary['dump_queries']}")
-        if summary["updated_database"] is not None:
-            lines.append(f"Database : {summary['updated_database']} (+{summary['n_appended']:,} appended)")
-        lines.append(f"Elapsed  : {summary['elapsed_s']:.3f} s")
-        _CliShared.emit_box(self.cli, "plong search", lines, enabled=is_verbose)
-        return summary
+        if metrics["dump_queries"] is not None:
+            lines.append(f"Dumped   : {metrics['dump_queries']}")
+        if metrics["updated_database"] is not None:
+            lines.append(f"Database : {metrics['updated_database']} (+{metrics['n_appended']:,} appended)")
+        return _CliShared.finish_archive(
+            self.cli, "plong search", t_start, {**metrics, "output": str(output)}, lines, enabled=is_verbose
+        )
 
 
 @final
@@ -883,29 +890,14 @@ class Viz(Command):
             ],
             Arg(short="-m", group="Graph View", help="Graph view mode (`auto` builds stage-appropriate views)."),
         ] = "auto",
-        min_similarity: Annotated[
-            float | None, Arg(group="Graph View", help="Optional similarity cutoff overriding view defaults.")
-        ] = None,
-        include_homology: Annotated[
-            bool, Arg(group="Graph View", help="Include homology edges alongside synteny edges.")
-        ] = True,
-        max_ring_orfs: Annotated[
-            int, Arg(group="Graph View", help="Maximum ORFs before `--mode auto` skips uncollapsed plasmid rings.")
-        ] = 50_000,
-        output: Annotated[
-            Path | None, Arg(short="-o", group="Outputs", help="Optional destination path for standalone `.html`.")
-        ] = None,
-        parquet_dir: Annotated[
-            Path | None,
-            Arg(group="Outputs", help="Optional directory for `<stem>_points.parquet` and `<stem>_links.parquet`."),
-        ] = None,
-        no_open: Annotated[
-            bool, Arg(group="Browser & Server", help="Write `--output` / `--parquet-dir` without opening a browser.")
-        ] = False,
-        port: Annotated[int, Arg(group="Browser & Server", help="Localhost TCP port (0 picks an unused port).")] = 0,
-        keep_alive: Annotated[
-            bool, Arg(group="Browser & Server", help="Keep the localhost server running until Ctrl+C.")
-        ] = False,
+        min_similarity: Annotated[float | None, Arg(group="Graph View", help="Optional similarity cutoff.")] = None,
+        include_homology: Annotated[bool, Arg(group="Graph View", help="Include homology edges.")] = True,
+        max_ring_orfs: Annotated[int, Arg(group="Graph View", help="Max ORFs before skipping plasmid rings.")] = 50_000,
+        output: Annotated[Path | None, Arg(short="-o", group="Outputs", help="Standalone `.html` path.")] = None,
+        parquet_dir: Annotated[Path | None, Arg(group="Outputs", help="Directory for Parquet tables.")] = None,
+        no_open: Annotated[bool, Arg(group="Browser & Server", help="Skip opening a browser.")] = False,
+        port: Annotated[int, Arg(group="Browser & Server", help="Localhost TCP port (0 picks unused).")] = 0,
+        keep_alive: Annotated[bool, Arg(group="Browser & Server", help="Keep server running until Ctrl+C.")] = False,
     ) -> dict[str, Any]:
         r"""Detect the `.bacz` / `.gfa` stage and build or serve an interactive Cosmograph WebGL viewer."""
         t_start = time.perf_counter()
@@ -996,7 +988,7 @@ class Tsv(Command):
             Arg(
                 short="-t",
                 group="Table Selection",
-                help="Table view (`plasmids`, `unitigs`, `links`, `orfs`, `proteins`, `assignments`, `communities`, `edges`).",
+                help="Table view (`plasmids`, `unitigs`, `links`, `orfs`, `proteins`, `families`, `transitions`, `assignments`, `communities`, `edges`).",
             ),
         ] = None,
         columns: Annotated[
@@ -1048,19 +1040,18 @@ class App:
     CLI: ClassVar[Cli] = Cli(
         prog="plong",
         description="API-first Python library and CLI tool for plasmid assembly, classification, and clustering.",
-        commands=[Fetch, Assemble, Extract, Compact, Compare, Cluster, Search, Tsv, Viz, Info],
+        commands=[Fetch, Prior, Assemble, Extract, Compact, Compare, Cluster, Search, Tsv, Viz, Info],
         enable_agent_flags=True,
         examples=(
             "```bash\n"
-            "# Build and incrementally update a Stage-2 plasmid database directly from PLSDB 2025\n"
+            "# Build a Stage-2 plasmid database and compile a PanPriors synteny prior from PLSDB 2025\n"
             "plong fetch -s 573 | plong compact -o pan_573.bacz\n"
-            "plong fetch -s 573 --exclude pan_573.bacz | plong compact -b pan_573.bacz -o pan_573.bacz\n\n"
-            "# Assemble plasmids from hybrid or single-technology reads and match against the database\n"
-            "plong assemble -d pan_573.bacz reads_R1.fq.gz reads_R2.fq.gz --long ont.fq.gz \\\n"
+            "plong prior pan_573.bacz -o prior_573.bacz\n\n"
+            "# Assemble plasmids guided by PanPriors and search against the database\n"
+            "plong assemble prior_573.bacz reads_R1.fq.gz reads_R2.fq.gz --long ont.fq.gz \\\n"
             "  | tee sample_asm.bacz | plong search pan_573.bacz | plong tsv\n\n"
             "# Cluster plasmids directly from FASTA into a TSV table or open an interactive graph\n"
             "plong cluster plasmids.fna | plong tsv > clusters.tsv\n"
-            "plong compact plasmids.fna | plong viz\n"
             "```"
         ),
         sections={

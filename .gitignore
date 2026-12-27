@@ -48,8 +48,11 @@ __marimo__/
 # macOS
 .DS_Store
 
-# hatch-vcs generated version file
+# hatch-vcs generated version file & native Rust extension artifacts
 src/plong/_version.py
+src/plong/_native/_plong_core.*
+rust/target/
+.bacon-locations
 
 # On-demand cached external benchmark assemblies and large test cohorts
 tests/data/benchmarks/

@@ -16,16 +16,95 @@ permissions:
   contents: write
   id-token: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
-  build:
-    name: Build & Verify Wheel and sdist
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  build-linux:
+    name: Build Linux Wheel (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    container:
+      image: ${{ matrix.container }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: manylinux_2_28_x86_64
+            os: ubuntu-latest
+            container: quay.io/pypa/manylinux_2_28_x86_64
+          - label: manylinux_2_28_aarch64
+            os: ubuntu-24.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64
     steps:
       - name: Checkout repository with full history for hatch-vcs
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Configure git safe.directory inside container
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install stable Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Set up uv & Python 3.14
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          python-version: "3.14"
+
+      - name: Build & repair manylinux_2_28 wheel
+        run: |
+          uv build --wheel --out-dir dist_raw
+          uvx auditwheel repair dist_raw/*.whl -w dist
+          ls -lh dist/
+
+      - name: Smoke-test repaired wheel in isolated environment
+        run: |
+          uv run --isolated --no-project --python 3.14 --with dist/*.whl python -c "
+          from plong.prior import PanPriors, PriorBuilder
+          from plong.assemble import PlasmidAssembler
+          assert len(PanPriors.empty()) == 0
+          "
+
+      - name: Upload Linux wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.label }}
+          path: dist/*.whl
+          retention-days: 7
+
+  build-macos:
+    name: Build macOS Wheel (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macosx_11_0_arm64
+            os: macos-latest
+          - label: macosx_11_0_x86_64
+            os: macos-15-intel
+    steps:
+      - name: Checkout repository with full history for hatch-vcs
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
 
       - name: Set up uv & Python 3.14
         uses: astral-sh/setup-uv@v5
@@ -35,37 +114,76 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      - name: Build wheel and sdist
+      - name: Build macOS wheel
         run: |
-          uv build
+          uv build --wheel
           ls -lh dist/
 
-      - name: Smoke-test wheel and sdist in isolated environments
+      - name: Smoke-test macOS wheel in isolated environment
         run: |
-          uv run --isolated --no-project --python 3.14 --with dist/*.whl python -c "import morose"
-          uv run --isolated --no-project --python 3.14 --with dist/*.tar.gz python -c "import morose"
+          uv run --isolated --no-project --python 3.14 --with dist/*.whl python -c "
+          from plong.prior import PanPriors, PriorBuilder
+          from plong.assemble import PlasmidAssembler
+          assert len(PanPriors.empty()) == 0
+          "
 
-      - name: Upload distribution artifacts
+      - name: Upload macOS wheel artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dist
-          path: dist/*
+          name: dist-${{ matrix.label }}
+          path: dist/*.whl
+          retention-days: 7
+
+  build-sdist:
+    name: Build & Verify Source Distribution (sdist)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository with full history for hatch-vcs
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up uv & Python 3.14
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          python-version: "3.14"
+
+      - name: Build sdist & verify isolated source compilation
+        run: |
+          uv build --sdist
+          uv run --isolated --no-project --python 3.14 --with dist/*.tar.gz python -c "
+          from plong.prior import PanPriors, PriorBuilder
+          from plong.assemble import PlasmidAssembler
+          assert len(PanPriors.empty()) == 0
+          "
+
+      - name: Upload sdist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-sdist
+          path: dist/*.tar.gz
           retention-days: 7
 
   publish-pypi:
     name: Publish to PyPI (Trusted Publishing)
     if: startsWith(github.ref, 'refs/tags/v') && github.event.inputs.dry_run != 'true'
-    needs: [build]
+    needs: [build-linux, build-macos, build-sdist]
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/morose
+      url: https://pypi.org/p/plong
     steps:
       - name: Download distribution artifacts
         uses: actions/download-artifact@v4
         with:
-          name: dist
+          pattern: dist-*
           path: dist/
+          merge-multiple: true
 
       - name: Publish package distributions to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
@@ -73,17 +191,19 @@ jobs:
   github-release:
     name: Create GitHub Release
     if: startsWith(github.ref, 'refs/tags/v') && github.event.inputs.dry_run != 'true'
-    needs: [build, publish-pypi]
+    needs: [build-linux, build-macos, build-sdist, publish-pypi]
     runs-on: ubuntu-latest
     steps:
       - name: Download distribution artifacts
         uses: actions/download-artifact@v4
         with:
-          name: dist
+          pattern: dist-*
           path: dist/
+          merge-multiple: true
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, 'a') || contains(github.ref_name, 'b') || contains(github.ref_name, 'rc') || contains(github.ref_name, '-') }}

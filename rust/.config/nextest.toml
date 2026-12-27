@@ -1,0 +1,27 @@
+# Nextest configuration for `plong-core`
+# `default` is tuned for interactive terminal feedback; `agent` emits minimal
+# token-economic output (1 summary line when green; immediate stdout only on failure).
+
+[profile.default]
+fail-fast = false
+status-level = "pass"
+final-status-level = "flaky"
+failure-output = "immediate-final"
+success-output = "never"
+slow-timeout = { period = "30s", terminate-after = 3 }
+
+[profile.agent]
+fail-fast = false
+status-level = "fail"
+final-status-level = "fail"
+failure-output = "immediate"
+success-output = "never"
+slow-timeout = { period = "30s", terminate-after = 3 }
+
+[profile.ci]
+fail-fast = false
+status-level = "fail"
+final-status-level = "slow"
+failure-output = "immediate-final"
+success-output = "never"
+retries = 0

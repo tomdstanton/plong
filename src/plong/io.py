@@ -7,8 +7,7 @@ Provides three utilities shared across all stages of plong:
 - [`Archive`][plong.io.Archive]: file discovery, [FASTA](https://en.wikipedia.org/wiki/FASTA_format)
   reading, atomic `.bacz` saving, and gene-adjacency edge helpers.
 - [`ReadIngestor`][plong.io.ReadIngestor]: single-sample [FASTQ](https://en.wikipedia.org/wiki/FASTQ_format)
-  and [GFA](https://gfa-spec.github.io/GFA-spec/) read ingestion with optional
-  [Bloom filter](https://en.wikipedia.org/wiki/Bloom_filter) sieving and short-read trimming.
+  and [GFA](https://gfa-spec.github.io/GFA-spec/) read ingestion with short-read trimming.
 
 Adjacent genes on a contig are linked in baclib by a bidirected `GeneEdge` whose two end bits
 $s_3, t_3 \in \{0, 1\}$ record whether the edge connects to the $3'$ end (1) or $5'$ end (0) of
@@ -49,7 +48,6 @@ from typing import IO, Any, ClassVar, Literal, Never, cast, final
 
 import numpy as np
 from baclib.graph.models import Edge, Graphs
-from baclib.hashing import BloomFilter
 from baclib.io.auto import BioIO
 from baclib.io.bacz import BaczReader, BaczWriter
 from baclib.io.base import BioFormat, PeekableReader, _BaseIO
@@ -59,9 +57,9 @@ from baclib.io.store import BatchStore
 from baclib.pipeline import Tool
 from baclib.seq.assembly import Assemblies
 from baclib.seq.genome import GeneEdge
-from baclib.seq.hashing import NtHash2
 from baclib.seq.models import Seq, Seqs
-from baclib.seq.reads import ReadInfo, Reads, ReadTrimmer
+from baclib.seq.reads.models import ReadChemistry, ReadInfo, Reads
+from baclib.seq.reads.qc import ReadTrimmer
 from baclib.struct import Struct
 from baclib.types import Types
 
@@ -715,7 +713,7 @@ class ReadIngestor:
     [GFA](https://gfa-spec.github.io/GFA-spec/) and [`Assemblies`][baclib.seq.assembly.Assemblies]
     `.bacz` graphs, and single-peek non-seekable stdin streams. Stamps `ReadInfo.IS_LONG` across
     forced `--long` inputs and unpaired chunks containing reads $\ge 1{,}000\text{ bp}$, and
-    applies short-read [`ReadTrimmer`][baclib.seq.reads.ReadTrimmer] strictly to non-long reads.
+    applies short-read `ReadTrimmer` strictly to non-long reads.
     """
 
     type InterleavedMode = bool | Literal["auto"]
@@ -727,8 +725,6 @@ class ReadIngestor:
     trimmer: ReadTrimmer | None = ReadTrimmer(min_length=31)
     batch_size: int = 65_536
     interleaved: ReadIngestor.InterleavedMode = "auto"
-    bloom_fpr: float = 0.0001
-    min_bloom_hits: int = 3
     max_short_bp: int = 0
     max_long_bp: int = 0
 
@@ -772,13 +768,39 @@ class ReadIngestor:
 
     @classmethod
     def stamp_long_reads(cls, reads: Reads, *, force: bool = False) -> Reads:
-        r"""Stamp `ReadInfo.IS_LONG` across forced `--long` runs or unpaired chunks with any read $\ge 1{,}000\text{ bp}$."""
+        r"""Stamp `ReadInfo.IS_LONG` and inferred `ReadChemistry` (when `UNKNOWN`) across `reads`."""
         if len(reads) == 0:
             return reads
-        long_bit = np.uint32(ReadInfo.IS_LONG.pack(1))
-        if force or (reads.n_pairs == 0 and bool(np.any(reads.lengths >= cls.AUTO_LONG_MIN_BP))):
-            return reads if bool(reads.is_long_mask.all()) else reads.replace(infos=reads.infos | long_bit)
-        return reads
+        is_long_chunk = (
+            force
+            or bool(reads.is_long_mask.all())
+            or (reads.n_pairs == 0 and bool(np.any(reads.lengths >= cls.AUTO_LONG_MIN_BP)))
+        )
+        infos = reads.infos
+        changed = False
+        if is_long_chunk and not bool(reads.is_long_mask.all()):
+            infos = infos | np.uint32(ReadInfo.IS_LONG.pack(1))
+            changed = True
+        unk = ReadInfo.CHEMISTRY.extract_array(infos) == np.uint32(ReadChemistry.UNKNOWN)
+        if bool(np.any(unk)):
+            if is_long_chunk:
+                sub = reads[: min(len(reads), 2_000)]
+                if len(sub.quals) > 0:
+                    med_err = float(np.median(sub.expected_errors / np.maximum(sub.lengths.astype(np.float32), 1.0)))
+                    chem = (
+                        ReadChemistry.PACBIO_HIFI
+                        if med_err <= 0.002
+                        else (ReadChemistry.ONT_DUPLEX if med_err <= 0.006 else ReadChemistry.ONT)
+                    )
+                else:
+                    chem = ReadChemistry.ONT
+            else:
+                chem = ReadChemistry.ILLUMINA
+            clear_c = np.uint32(~ReadInfo.CHEMISTRY.mask & 0xFFFFFFFF)
+            stamped_c = (infos & clear_c) | np.uint32(ReadInfo.CHEMISTRY.pack(int(chem)))
+            infos = stamped_c if bool(np.all(unk)) else np.where(unk, stamped_c, infos).astype(np.uint32, copy=False)
+            changed = True
+        return reads.replace(infos=infos) if changed else reads
 
     def trim_reads(self, reads: Reads) -> Reads:
         r"""Apply short-read `ReadTrimmer` strictly to non-long reads (`~reads.is_long_mask`)."""
@@ -814,18 +836,16 @@ class ReadIngestor:
         chunks.append(clean[:cut])
         return max_bp, True
 
-    def sieve_from_stream(
+    def read_from_stream(
         self,
         stream: PeekableReader,
         *,
         source: Any,
-        bloom: BloomFilter | None,
-        seed_k: int,
         is_long: bool | None = None,
         interleaved: InterleavedMode | None = None,
         trim: bool = True,
     ) -> Reads:
-        r"""Read and optionally [`BloomFilter`][baclib.hashing.BloomFilter]-sieve [`Reads`][baclib.seq.reads.Reads] from a decompressed `PeekableReader`."""
+        r"""Read `Reads` from a decompressed `PeekableReader` with bp capping."""
         chunks: list[Reads] = []
         kept_bp = 0
         peek = stream.peek(8192)
@@ -837,26 +857,14 @@ class ReadIngestor:
         eff_bs = min(self.batch_size, 16_384) if force_long else self.batch_size
         if fmt is BioFormat.FASTQ:
             eff_inter = self.interleaved if interleaved is None else interleaved
-            fastq_kw: dict[str, Any] = {"interleaved": eff_inter, "is_long": is_long}
-            if bloom is not None:
-                fastq_kw.update(
-                    bloom=bloom,
-                    hasher=NtHash2.DNA,
-                    k=seed_k,
-                    canonical=True,
-                    min_hits=self.min_bloom_hits,
-                    pair_mode="any",
-                )
-            for chunk in BioIO.iter_batches(stream, Reads, fmt=BioFormat.FASTQ, batch_size=eff_bs, **fastq_kw):
+            for chunk in BioIO.iter_batches(
+                stream, Reads, fmt=BioFormat.FASTQ, batch_size=eff_bs, interleaved=eff_inter, is_long=is_long
+            ):
                 clean = self._prepare_chunk(chunk, force_long=force_long, trim=trim)
                 cap_bp = (
-                    0
-                    if bloom is not None
-                    else (
-                        self.max_long_bp
-                        if (force_long or (len(clean) > 0 and bool(clean.is_long_mask.all())))
-                        else self.max_short_bp
-                    )
+                    self.max_long_bp
+                    if (force_long or (len(clean) > 0 and bool(clean.is_long_mask.all())))
+                    else self.max_short_bp
                 )
                 kept_bp, done = self._append_capped(chunks, clean, kept_bp, cap_bp)
                 if done:
@@ -877,13 +885,9 @@ class ReadIngestor:
             for chunk in BioIO.iter_batches(stream, Reads, fmt=fmt, batch_size=eff_bs, is_long=is_long):
                 clean = self._prepare_chunk(chunk, force_long=force_long, trim=trim)
                 cap_bp = (
-                    0
-                    if bloom is not None
-                    else (
-                        self.max_long_bp
-                        if (force_long or (len(clean) > 0 and bool(clean.is_long_mask.all())))
-                        else self.max_short_bp
-                    )
+                    self.max_long_bp
+                    if (force_long or (len(clean) > 0 and bool(clean.is_long_mask.all())))
+                    else self.max_short_bp
                 )
                 kept_bp, done = self._append_capped(chunks, clean, kept_bp, cap_bp)
                 if done:
@@ -896,7 +900,6 @@ class ReadIngestor:
         self,
         source: Any,
         *,
-        get_bloom_and_k: Callable[[], tuple[BloomFilter | None, int]],
         force_long: bool = False,
         interleaved: InterleavedMode | None = None,
         trim: bool = True,
@@ -923,12 +926,9 @@ class ReadIngestor:
                 raise TypeError(f"Expected Assemblies, Reads, or Seqs `.bacz` input, got {type(loaded).__name__}.")
             if BioIO.sniff_bytes(peek, fallback=fallback) is BioFormat.GFA:
                 return BioIO.read_assemblies(stream, fmt=BioFormat.GFA), None
-            bloom, seed_k = get_bloom_and_k()
-            reads = self.sieve_from_stream(
+            reads = self.read_from_stream(
                 stream,
                 source=source,
-                bloom=bloom,
-                seed_k=seed_k,
                 is_long=True if force_long else None,
                 interleaved=interleaved,
                 trim=trim,
@@ -940,50 +940,26 @@ class ReadIngestor:
         items: list[Any],
         *,
         long_reads: Any = None,
-        get_bloom_and_k: Callable[[], tuple[BloomFilter | None, int]],
     ) -> tuple[Assemblies | None, Reads]:
         r"""Ingest 0/1/2 positional inputs plus optional `--long` into `(optional_base_graph, unified_reads)`."""
         base_graph: Assemblies | None = None
         parts: list[Reads] = []
         if len(items) == 2:
-            bloom, seed_k = get_bloom_and_k()
-            pair_kw: dict[str, Any] = {}
-            if bloom is not None:
-                pair_kw.update(
-                    bloom=bloom,
-                    hasher=NtHash2.DNA,
-                    k=seed_k,
-                    canonical=True,
-                    min_hits=self.min_bloom_hits,
-                    pair_mode="any",
-                )
             kept_bp = 0
-            cap_bp = 0 if bloom is not None else self.max_short_bp
-            for chunk in BioIO.iter_batches(items[0], Reads, r2=items[1], batch_size=self.batch_size, **pair_kw):
+            for chunk in BioIO.iter_batches(items[0], Reads, r2=items[1], batch_size=self.batch_size):
                 clean = self._prepare_chunk(chunk, force_long=False, trim=True)
-                kept_bp, done = self._append_capped(parts, clean, kept_bp, cap_bp)
+                kept_bp, done = self._append_capped(parts, clean, kept_bp, self.max_short_bp)
                 if done:
                     break
         elif len(items) == 1:
-            g_one, r_one = self.ingest_single_or_graph(
-                items[0],
-                get_bloom_and_k=get_bloom_and_k,
-                force_long=False,
-                trim=True,
-            )
+            g_one, r_one = self.ingest_single_or_graph(items[0], force_long=False, trim=True)
             if g_one is not None:
                 base_graph = g_one
             elif r_one is not None and len(r_one) > 0:
                 parts.append(r_one)
 
         if long_reads is not None:
-            g_long, r_long = self.ingest_single_or_graph(
-                long_reads,
-                get_bloom_and_k=get_bloom_and_k,
-                force_long=True,
-                interleaved=False,
-                trim=False,
-            )
+            g_long, r_long = self.ingest_single_or_graph(long_reads, force_long=True, interleaved=False, trim=False)
             if g_long is not None:
                 if base_graph is not None:
                     raise ValueError("Cannot supply two separate assembly graphs via positional input and `--long`.")

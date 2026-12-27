@@ -44,12 +44,12 @@ uv pip install 'plong[all]'
 Every stage reads from stdin and writes compact binary [`.bacz`](https://tomdstanton.github.io/baclib/reference/baclib/io/bacz/) streams to stdout when piped (refusing to dump binary output to an interactive terminal if `-o` is omitted). Downstream commands automatically run any earlier stages when given raw [FASTA](https://en.wikipedia.org/wiki/FASTA_format), `Seqs`, or `Assemblies` inputs.
 
 ```bash
-# Build and incrementally update a Stage-2 plasmid database directly from PLSDB
+# Build a Stage-2 plasmid database and compile a precomputed pan-gene prior from PLSDB
 plong fetch -s 573 | plong compact -o pan_573.bacz
-plong fetch -s 573 --exclude pan_573.bacz | plong compact -b pan_573.bacz -o pan_573.bacz
+plong prior pan_573.bacz -o prior_573.bacz
 
-# Assemble plasmids from hybrid or single-technology reads and match against the database
-plong assemble -d pan_573.bacz sample_R1.fq.gz sample_R2.fq.gz --long ont.fq.gz \
+# Assemble plasmids guided by PanPriors and match against the Stage-2 database
+plong assemble prior_573.bacz sample_R1.fq.gz sample_R2.fq.gz --long ont.fq.gz \
   | tee sample_asm.bacz \
   | plong search pan_573.bacz \
   | plong tsv
@@ -122,12 +122,14 @@ plong links reference retrieval (`fetch`), read assembly (`assemble`), and a fou
 
 `plong fetch` queries [PLSDB](https://ccb-microbe.cs.uni-saarland.de/plsdb2025/) directly via baclib's `PlsdbClient`, filtering by length (2–350 kbp by default, capturing 250–350 kbp IncHI1B/IncHI2 cointegrates while dropping >500 kbp / >1 Mbp misannotated chromosomal chunks), topology (circular by default), and optional NCBI TaxID or species filters. It stamps exact topology tags onto sequence headers, supports incremental updates via `--exclude existing.bacz`, and streams `Seqs` `.bacz` chunks directly into `plong compact` or compressed FASTA.
 
-### Stage-0 plasmid assembly (`plong assemble`)
+### Pan-gene priors (`plong prior`) and Stage-0 plasmid assembly (`plong assemble`)
 
-`plong assemble` recovers plasmids from paired or interleaved short reads, long reads, hybrid short + long reads, or pre-built [GFA](https://gfa-spec.github.io/GFA-spec/) graphs into plain `Assemblies` `.bacz` archives:
+`plong prior` compiles a Stage-2 `PanPlasmids` database into a compact `PanPriors` `.bacz` archive scaled to full PLSDB cohorts (50,000+ plasmids): orthologous proteins are collapsed via Leiden CPM (`min_similarity = 0.80`), and a parallel Rust kernel (`pl_prior_build_transitions`) walks $h = 1 \dots 6$ hops across every replicon to precompute directional $5'/3'$ pole Shannon entropies, empirical-Bayes pole specificities, collinear and inverted log-odds scores, physical gap distributions, and pan-community co-membership weights.
 
-- **Short-read and hybrid bridging:** assembles high-accuracy [de Bruijn graph](https://en.wikipedia.org/wiki/De_Bruijn_graph) unitigs and bridges repeat junctions with long-read split chains (automatic when long reads carry low [Phred quality](https://en.wikipedia.org/wiki/Phred_quality_score) scores), or runs minimizer-space long-read assembly followed by short-read polishing and unmapped short-read rescue of small cryptic plasmids on Q20+ long reads.
-- **Conservation-weighted chromosomal detachment:** when given a Stage-2 database (`-d`), plong weights unitig gene matches by Stage-2 neighbor conservation (requiring corroboration across at least two database plasmids for large databases so one-off mislabelled chromosomal submissions carry zero weight) to detach chromosomal branches across shared IS26/Tn3 repeat bridges while keeping the repeat on the plasmid replicon. Optional `--bait` sieves reads through a Stage-2 [Bloom filter](https://en.wikipedia.org/wiki/Bloom_filter) before assembly.
+`plong assemble <database.bacz> [inputs...]` recovers plasmids from paired or interleaved short reads, long reads, hybrid short + long reads, or pre-built [GFA](https://gfa-spec.github.io/GFA-spec/) graphs into `Assemblies` `.bacz` archives (accepting either `PanPriors` or `PanPlasmids` directly):
+
+- **Joint Rust physical-end solver:** fuses multi-hop `PanPriors` synteny across terminal ORFs, pan-community affinity, cDBG repeat-corridor paths (`pl_assemble_corridor_paths`), paired-end and split long-read pole links (`pl_assemble_read_pole_links`), and coverage/GC continuity into capacitated matching (`pl_assemble_solve_stitching`) with chimera-safe tie-margin gating.
+- **Exact DNA contraction & `0M` dropout scaffolding:** contracts confident cDBG repeat corridors, long-read spans, and local dovetail / $k=19$ tip micro-assemblies in parallel Rust (`pl_assemble_contract_walks`), detaches chromosomal arms across shared IS26/Tn3 bridges, partitions co-resident plasmids by pan-community affinity, and links unclosed syntenic dropouts inside the same plasmid `Assembly` via `0M` `ContigEdge` scaffolds and `Walks`.
 
 ### Stage 1: Circular-aware gene extraction (`plong extract`)
 
@@ -168,7 +170,7 @@ Problematic structures are labelled explicitly instead of chaining unrelated gro
 ### Search, tabular export, and interactive graphs (`search`, `tsv`, `viz`)
 
 - `plong search` compares query contigs or Stage-0 assemblies against an existing Stage-2 `.bacz` database without rebuilding it, separating genuine plasmid matches from chromosomal contigs carrying a single transposon and optionally appending matched plasmids to the database.
-- `plong tsv` streams any `.bacz` archive (`Assemblies`, `Genomes`, `PanPlasmids`, `PlasmidComparisons`, `PlasmidClusters`, or `SearchHits`) directly to TSV (plain or `.gz`/`.bz2`/`.xz`/`.zst`) or stdout.
+- `plong tsv` streams any `.bacz` archive (`Assemblies`, `Genomes`, `PanPlasmids`, `PanPriors`, `PlasmidComparisons`, `PlasmidClusters`, or `SearchHits`) directly to TSV (plain or `.gz`/`.bz2`/`.xz`/`.zst`) or stdout.
 - `plong viz` exports [Apache Arrow](https://arrow.apache.org/) / [Parquet](https://parquet.apache.org/) tables or launches an interactive [Cosmograph](https://cosmograph.app/) [WebGL](https://en.wikipedia.org/wiki/WebGL) viewer for any `.bacz` stage or `.gfa` graph, with pan-gene networks, unitig overlap graphs, plasmid rings, bipartite backbone-vs-cargo constellations, and click-to-copy AA/DNA sequences.
 
 ## Comparison with pling, MOB-suite, and mge-cluster

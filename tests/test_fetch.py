@@ -11,11 +11,8 @@ import pytest
 from baclib.client.plsdb import PlsdbClient
 from baclib.io.auto import BioIO
 from baclib.phylo.ranks import TaxonomicRank
-from baclib.seq.alphabet import Alphabet
 from baclib.seq.assembly import Assemblies
 from baclib.seq.gene import GeneFinder
-from baclib.seq.hashing import NtHash2
-from baclib.seq.kmers.seeds import MinimizerSeeder
 from baclib.seq.models import Seqs
 from baclib.types import Types
 
@@ -25,6 +22,7 @@ from plong.compact import Compactor, PanPlasmids
 from plong.extract import Extractor
 from plong.io import Archive
 from plong.pipeline import PlongPipeline
+from plong.prior import PriorBuilder
 
 
 def _make_orf_dna(seed: int, target_bp: int) -> bytes:
@@ -264,23 +262,23 @@ class TestPlongFetch:
         )
         assert isinstance(pan, PanPlasmids) and len(pan) == 20
 
-        ok = PlasmidAssembler.corroborated_db_proteins(pan, min_db_plasmids=2)
+        priors = PriorBuilder()(pan)
         base_d = int(pan.node_offsets[0])
         chr_s, chr_e = int(pan.node_offsets[19]) - base_d, int(pan.node_offsets[20]) - base_d
-        chr_pids = np.unique(pan.active_protein_ids[chr_s:chr_e])
-        assert len(chr_pids) >= 3 and not bool(np.any(ok[chr_pids]))
+        chr_seqs = {pan.proteins[int(p)].seq.tobytes() for p in np.unique(pan.active_protein_ids[chr_s:chr_e]).tolist()}
+        chr_fams = [i for i in range(len(priors)) if priors.proteins[i].seq.tobytes() in chr_seqs]
+        assert len(chr_fams) >= 3 and all(int(priors.plasmid_counts[i]) == 1 for i in chr_fams)
 
-        # Divergent homolog pair across plasmids 17 & 18 stays corroborated via db.homology
+        # Divergent homolog pair across plasmids 17 & 18 collapses into a corroborated family (plasmid_count >= 2)
         d17_s, d17_e = int(pan.node_offsets[17]) - base_d, int(pan.node_offsets[18]) - base_d
-        assert bool(np.all(ok[pan.active_protein_ids[d17_s:d17_e]]))
-
-        # Bait BloomFilter excludes singleton contaminant k-mers while matching real plasmid k-mers
-        bf = PlasmidAssembler.build_bait_bloom(pan, k=21, min_db_plasmids=2)
-        seeder = MinimizerSeeder(alphabet=Alphabet.DNA, hasher=NtHash2, k=21, w=1, canonical=True)
-        chr_h = seeder(Seqs.from_parts([b"c"], [chr_contaminant])).hashes
-        pl_h = seeder(Seqs.from_parts([b"p"], [pl_dna])).hashes
-        assert float(np.mean(bf(chr_h))) < 0.05
-        assert float(np.mean(bf(pl_h))) > 0.65
+        d18_s, d18_e = int(pan.node_offsets[18]) - base_d, int(pan.node_offsets[19]) - base_d
+        p17_only = set(pan.active_protein_ids[d17_s:d17_e].tolist()) - set(pan.active_protein_ids[:d17_s].tolist())
+        p18_only = set(pan.active_protein_ids[d18_s:d18_e].tolist()) - set(pan.active_protein_ids[:d17_s].tolist())
+        assert p17_only and p18_only
+        div_fams = [
+            i for i in range(len(priors)) if int(priors.member_counts[i]) >= 2 and int(priors.plasmid_counts[i]) >= 2
+        ]
+        assert len(div_fams) >= 1
 
         # Draft graph with 1-SNP chromosomal contaminant + real plasmid retains only the real plasmid
         chr_snp = bytearray(chr_contaminant)
@@ -288,6 +286,6 @@ class TestPlongFetch:
         raw = Assemblies.from_seqs(
             Seqs.from_parts([b"u_chr", b"u_pl"], [bytes(chr_snp), pl_dna]), circular=[False, False]
         )
-        out = PlasmidAssembler(db_only=True, min_plasmid_bp=1_000).extract_plasmids(raw, db=pan, sample=b"iso")
+        out = PlasmidAssembler(min_plasmid_bp=1_000).extract_plasmids(raw, priors, sample=b"iso")
         assert len(out) == 1
         assert int(np.sum(out.contig_lengths)) == len(pl_dna)

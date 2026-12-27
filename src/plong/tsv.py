@@ -61,6 +61,7 @@ from plong.cluster import CommunityFlags, PlasmidCluster, PlasmidClusterFlags, P
 from plong.compact import PanPlasmid, PanPlasmids
 from plong.compare import PlasmidComparison, PlasmidComparisonFlags, PlasmidComparisons
 from plong.io import Archive
+from plong.prior import PanPriors, PanPriorsTsvWriter
 from plong.search import SearchHit, SearchHitFlags, SearchHits
 
 
@@ -851,6 +852,7 @@ class PlongTsv:
 
     _SHARED_TABLES: ClassVar[tuple[tuple[type[Any], frozenset[str]], ...]] = (
         (PanPlasmids, frozenset({"proteins"})),
+        (PanPriors, frozenset({"transitions"})),
         (PlasmidClusters, frozenset({"assignments", "edges"})),
     )
 
@@ -879,6 +881,8 @@ class PlongTsv:
         r"""Resolve `(writer_cls, valid_tables, default_table)` for a plong or baclib `Batch` subclass."""
         if issubclass(batch_cls, Assemblies):
             return AssembliesTsvWriter, ("plasmids", "unitigs", "links"), "plasmids"
+        if issubclass(batch_cls, PanPriors):
+            return PanPriorsTsvWriter, ("families", "transitions"), "families"
         if issubclass(batch_cls, PanPlasmids):
             return PanPlasmidsTsvWriter, ("plasmids", "proteins"), "plasmids"
         if issubclass(batch_cls, Genomes):

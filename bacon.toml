@@ -1,0 +1,55 @@
+#:schema https://dystroy.org/bacon/.bacon.schema.json
+# Bacon v3 configuration for `plong-core` — interactive TUI + headless `.bacon-locations`
+# single-line diagnostic export for low-token LLM agent consumption.
+
+default_job = "clippy-all"
+env.CARGO_TERM_COLOR = "always"
+env.RUSTC_WRAPPER = ""
+
+[exports.locations]
+auto = true
+exporter = "locations"
+path = ".bacon-locations"
+line_format = "{kind}:{path}:{line}:{column}: {message}"
+
+[jobs.check]
+command = ["cargo", "check", "--manifest-path", "rust/Cargo.toml"]
+need_stdout = false
+
+[jobs.check-all]
+command = ["cargo", "check", "--manifest-path", "rust/Cargo.toml", "--all-targets"]
+need_stdout = false
+
+[jobs.clippy]
+command = ["cargo", "clippy", "--manifest-path", "rust/Cargo.toml", "--", "-D", "warnings"]
+need_stdout = false
+
+[jobs.clippy-all]
+command = ["cargo", "clippy", "--manifest-path", "rust/Cargo.toml", "--all-targets", "--", "-D", "warnings"]
+need_stdout = false
+
+[jobs.nextest]
+command = [
+    "cargo", "nextest", "run",
+    "--manifest-path", "rust/Cargo.toml",
+    "--hide-progress-bar",
+    "--failure-output", "final",
+]
+need_stdout = true
+analyzer = "nextest"
+
+[jobs.shear]
+command = ["cargo", "shear", "--path", "rust"]
+need_stdout = true
+allow_warnings = true
+
+[jobs.deny]
+command = ["cargo", "deny", "--manifest-path", "rust/Cargo.toml", "check"]
+need_stdout = true
+allow_warnings = true
+
+[keybindings]
+c = "job:clippy-all"
+t = "job:nextest"
+s = "job:shear"
+d = "job:deny"

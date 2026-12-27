@@ -1,0 +1,57 @@
+id: no-banned-rust-crate-paths
+language: Rust
+severity: error
+message: "`rand`, `nalgebra`, and `serde` are banned in `plong-core`; use binary/SoA buffers and minimal numerical crates."
+files:
+  - rust/src/**/*.rs
+  - rust/tests/**/*.rs
+rule:
+  any:
+    - pattern: use rand::$$$;
+    - pattern: use nalgebra::$$$;
+    - pattern: use serde::$$$;
+    - kind: extern_crate_declaration
+      regex: "\\b(rand|nalgebra|serde)\\b"
+    - kind: scoped_identifier
+      regex: "^(::)?(rand|nalgebra|serde)::"
+---
+id: require-no-mangle-on-extern-c-pl
+language: Rust
+severity: error
+message: '`extern "C" fn pl_*` FFI exports must carry `#[unsafe(no_mangle)]`.'
+files:
+  - rust/src/**/*.rs
+rule:
+  kind: function_item
+  all:
+    - has:
+        field: name
+        regex: "^pl_"
+    - has:
+        kind: function_modifiers
+        regex: 'extern "C"'
+  not:
+    follows:
+      kind: attribute_item
+      regex: "no_mangle"
+      stopBy:
+        kind: attribute_item
+---
+id: use-central-rayon-pool
+language: Rust
+severity: error
+message: "Route all Rayon parallelism through `crate::soa::pool::*` instead of importing `rayon::` or calling `.par_iter*()` directly."
+files:
+  - rust/src/**/*.rs
+ignores:
+  - rust/src/soa/pool.rs
+rule:
+  any:
+    - kind: use_declaration
+      regex: "\\brayon\\b"
+    - kind: scoped_identifier
+      regex: "^(::)?rayon::"
+    - kind: field_expression
+      has:
+        field: field
+        regex: "^(into_)?par_(iter|chunks|bridge|split)"

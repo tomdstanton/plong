@@ -13,7 +13,8 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "Operating System :: OS Independent",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
@@ -94,6 +95,21 @@ version-file = "src/plong/_version.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/plong"]
 
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/plong",
+    "rust",
+    ".cargo/config.toml",
+    "rust-toolchain.toml",
+    "hatch_build.py",
+    "README.md",
+    "LICENSE",
+]
+exclude = ["src/plong/_native/_plong_core.*", "rust/target"]
+
 [tool.uv]
 default-groups = ["dev"]
 
@@ -138,6 +154,7 @@ preview = true
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
+"src/plong/_native/*.py" = ["D"]
 "scripts/*.py" = ["ANN", "B018", "D"]
 "benchmarks/*.py" = ["ANN", "D"]
 "tests/*" = ["ANN", "D"]

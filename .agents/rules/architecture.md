@@ -17,8 +17,10 @@ description: Strict plong 100% class-encapsulated, SoA Batch/RaggedBatch/View/Bi
 - **API-first `pyclio` (`from clio.cli import Cli`) CLI**:
   - Domain logic lives in `src/plong/` domain classes, never coupled to CLI I/O.
   - CLI subcommands live in `src/plong/cli.py` as `@dataclass(frozen=True, slots=True)` / `Command` classes registered on `@final class App` (`enable_agent_flags=True`). Never introduce `argparse`, `click`, or `typer`.
-- **Zero `numba` / `llvmlite`**:
+- **Compiled kernels live in Rust (`rust/src/`) via `@final class Native*` FFI — zero `numba` / `llvmlite`**:
   - Never import `numba` or `llvmlite` anywhere in `src/plong/` or `tests/`.
+  - Implement compute-intensive parallel graph and sequence kernels in `plong-core` (`rust/src/`, Rust 2024 `parent.rs` + `parent/child.rs` layout, zero `mod.rs`, `<= 1,000` code LOC per `.rs` file) routed through `crate::soa::pool::*` and `PlBuf` zero-copy ownership transfer.
+  - Expose every `#[unsafe(no_mangle)] extern "C" fn pl_*` symbol strictly through `@final class Native*` namespaces in `src/plong/_native/`; domain modules outside `src/plong/_native/` must never touch `ctypes` or raw `Pl*` buffers. Zero dead `pl_*` exports or `Native*` methods are permitted (`just arch`).
 - **Module DAG, structural linting, & file budgets**:
   - Keep all `__init__.py` files `0` bytes (zero `__all__`, shims, or re-exports), zero `if TYPE_CHECKING:` blocks, and zero function-local imports.
   - Keep every `src/plong/**/*.py <= 1,100` LOC and every `tests/**/*.py <= 350` LOC (after `ruff format`).

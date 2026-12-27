@@ -75,7 +75,7 @@ rule:
 id: no-numba-or-llvmlite
 language: Python
 severity: error
-message: "`numba` and `llvmlite` are banned; use vectorized NumPy / `baclib` kernels instead."
+message: "`numba` and `llvmlite` are banned; implement compiled kernels in Rust (`rust/src/`) via `Native*` FFI."
 files:
   - src/**/*.py
   - tests/**/*.py
@@ -87,3 +87,98 @@ rule:
     - pattern: from numba import $$$
     - pattern: import llvmlite
     - pattern: from llvmlite import $$$
+---
+id: no-dataclass-on-struct
+language: Python
+severity: error
+message: "`Struct` / `Batch` / `RaggedBatch` / `Tool` / `Pipeline` synthesize `@dataclass(frozen=True, slots=True)` automatically; remove redundant `@dataclass` decorators."
+files:
+  - src/plong/**/*.py
+rule:
+  kind: decorated_definition
+  all:
+    - has:
+        kind: decorator
+        regex: "^@dataclass\\b"
+    - has:
+        kind: class_definition
+        has:
+          field: superclasses
+          has:
+            any:
+              - kind: identifier
+                regex: "^(Struct|Batch|RaggedBatch|Tool|Pipeline)$"
+              - kind: subscript
+                has:
+                  field: value
+                  kind: identifier
+                  regex: "^(Batch|RaggedBatch|Tool|Pipeline)$"
+---
+id: strict-view-purity
+language: Python
+severity: error
+message: "`View` / `Graph` cursor subclasses must remain zero-copy cursors: no `Native*` FFI calls and no `.to_batch()` wrappers."
+files:
+  - src/plong/**/*.py
+rule:
+  any:
+    - kind: identifier
+      regex: "^Native[A-Z]?"
+    - pattern: self.to_batch()
+    - kind: function_definition
+      has:
+        field: name
+        regex: "^from_"
+  inside:
+    kind: class_definition
+    has:
+      field: superclasses
+      has:
+        any:
+          - kind: identifier
+            regex: "^(View|Graph)$"
+          - kind: subscript
+            has:
+              field: value
+              kind: identifier
+              regex: "^(View|Graph)$"
+    stopBy: end
+---
+id: native-ffi-boundary
+language: Python
+severity: error
+message: "Raw C-ABI `Pl*` structs, `Native.ptr`, `Native.*_view`, and `Native.{lib,take_*}` marshalers are restricted to `src/plong/_native/*.py`."
+files:
+  - src/plong/**/*.py
+ignores:
+  - src/plong/_native/*.py
+rule:
+  any:
+    - pattern: Native.lib($$$)
+    - pattern: Native.ptr($$$)
+    - pattern: Native.seqs_view($$$)
+    - pattern: Native.ragged_view($$$)
+    - pattern: Native.intervals_view($$$)
+    - pattern: Native.csr_view($$$)
+    - pattern: Native.take_array($$$)
+    - pattern: Native.take_struct($$$)
+    - kind: identifier
+      regex: "^Pl([A-Z][A-Za-z0-9_]*(Result|View)|Buf)$"
+---
+id: require-final-on-native-namespace
+language: Python
+severity: error
+message: "`class Native*` FFI namespaces in `src/plong/_native/` must carry `@final`."
+files:
+  - src/plong/_native/*.py
+rule:
+  kind: class_definition
+  has:
+    field: name
+    regex: "^Native"
+  not:
+    inside:
+      kind: decorated_definition
+      has:
+        kind: decorator
+        regex: "@final"

@@ -74,6 +74,7 @@ class TestDocsCliUsage:
         md = App.CLI.to_markdown()
         for sub in (
             "fetch",
+            "prior",
             "assemble",
             "extract",
             "compact",
