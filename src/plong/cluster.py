@@ -1,6 +1,6 @@
-r"""Stage-4 3-tier plasmid clustering: backbone communities, structural subtypes, and outbreak clones.
+r"""Three-tier plasmid clustering: backbone communities, structural subtypes, and outbreak clones.
 
-[`Clusterer`][plong.cluster.Clusterer] partitions a Stage-3
+[`Clusterer`][plong.cluster.Clusterer] partitions pairwise plasmid comparisons
 [`PlasmidComparisons`][plong.compare.PlasmidComparisons] similarity graph into three strictly
 nested levels stored in [`PlasmidClusters`][plong.cluster.PlasmidClusters]:
 
@@ -60,7 +60,7 @@ Examples:
 """
 
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import field
 from enum import IntFlag
 from typing import Any, ClassVar, Self, cast, overload
@@ -81,7 +81,7 @@ from plong.compare import (
     PlasmidSummaries,
     PlasmidSummary,
 )
-from plong.io import StageEvent
+from plong.io import StepEvent
 
 
 class PlasmidClusterFlags(IntFlag):
@@ -203,7 +203,7 @@ class ClusterEdge(View["ClusterEdges"]):
 
 
 class ClusterEdges(Batch[ClusterEdge]):
-    r"""Compact plasmid similarity edge table stored inside Stage-4 archives for standalone export and visualization.
+    r"""Compact plasmid similarity edge table stored inside [`PlasmidClusters`][plong.cluster.PlasmidClusters] archives for standalone export and visualization.
 
     Attributes:
         sources: 0-based source plasmid indices.
@@ -235,10 +235,10 @@ class ClusterEdges(Batch[ClusterEdge]):
 
     @classmethod
     def from_comparisons(cls, comparisons: PlasmidComparisons) -> Self:
-        r"""Copy summary edge metrics from Stage-3 [`PlasmidComparisons`][plong.compare.PlasmidComparisons].
+        r"""Copy summary edge metrics from pairwise [`PlasmidComparisons`][plong.compare.PlasmidComparisons].
 
         Args:
-            comparisons: Source Stage-3 comparison table.
+            comparisons: Source pairwise comparison table.
 
         Returns:
             Populated [`ClusterEdges`][plong.cluster.ClusterEdges] batch.
@@ -282,7 +282,7 @@ class PlasmidCluster(Cluster):
 
 
 class PlasmidClusters(Clusters):
-    r"""Stage-4 3-tier plasmid clustering database subclassing [`Clusters`][baclib.math.clustering.Clusters].
+    r"""Three-tier plasmid clustering archive subclassing [`Clusters`][baclib.math.clustering.Clusters].
 
     Each row is one Tier-1 backbone community ordered by descending member count, while shared
     `assignments` ([`PlasmidAssignments`][plong.cluster.PlasmidAssignments]) and `edges`
@@ -405,7 +405,7 @@ class PlasmidClusters(Clusters):
 
 
 class Clusterer(Tool[PlasmidComparisons, PlasmidClusters]):
-    r"""Stage-4 tool partitioning [`PlasmidComparisons`][plong.compare.PlasmidComparisons] into 3 nested tiers.
+    r"""Tool partitioning pairwise [`PlasmidComparisons`][plong.compare.PlasmidComparisons] into 3 nested tiers.
 
     Runs weighted Constant [Potts model](https://en.wikipedia.org/wiki/Potts_model) (CPM)
     [Leiden](https://en.wikipedia.org/wiki/Leiden_algorithm) clustering across backbone communities,
@@ -727,25 +727,21 @@ class Clusterer(Tool[PlasmidComparisons, PlasmidClusters]):
         self,
         comparisons: PlasmidComparisons,
         /,
-        *,
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> PlasmidClusters:
         r"""Partition `comparisons` into nested communities, structural subtypes, and outbreak clones.
 
         Args:
-            comparisons: Stage-3 [`PlasmidComparisons`][plong.compare.PlasmidComparisons] table.
-            on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records after
-                each internal step.
+            comparisons: Pairwise [`PlasmidComparisons`][plong.compare.PlasmidComparisons] table.
 
         Returns:
-            Stage-4 [`PlasmidClusters`][plong.cluster.PlasmidClusters] archive containing community
+            [`PlasmidClusters`][plong.cluster.PlasmidClusters] archive containing community
             records, per-plasmid assignments, and summary similarity edges.
 
         Raises:
             TypeError: If `comparisons` is not a `PlasmidComparisons` instance.
         """
         if not isinstance(comparisons, PlasmidComparisons):
-            raise TypeError(f"Clusterer expects a Stage-3 PlasmidComparisons batch, got {type(comparisons).__name__}.")
+            raise TypeError(f"Clusterer expects a PlasmidComparisons batch, got {type(comparisons).__name__}.")
         cmp = comparisons
         m = cmp.num_plasmids
         if m == 0:
@@ -775,8 +771,7 @@ class Clusterer(Tool[PlasmidComparisons, PlasmidClusters]):
             m, raw_comm, None, q_bb, t_bb, w_bb, pl.circular, pl.lengths_bp, is_frag
         )
         n_comm = len(comm_reps)
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "communities",
             t0,
             {
@@ -809,7 +804,7 @@ class Clusterer(Tool[PlasmidComparisons, PlasmidClusters]):
             m, raw_sub, comm_ids, q_sub, t_sub, w_sub, pl.circular, pl.lengths_bp, is_frag
         )
         n_sub = len(sub_reps)
-        StageEvent.emit(on_stage, "subtypes", t0, {"n_subtypes": n_sub})
+        StepEvent.emit("subtypes", t0, {"n_subtypes": n_sub})
 
         t0 = time.perf_counter()
         keep_out = (
@@ -830,7 +825,7 @@ class Clusterer(Tool[PlasmidComparisons, PlasmidClusters]):
             m, raw_out, sub_ids, q_out, t_out, w_out, pl.circular, pl.lengths_bp, is_frag
         )
         n_out = len(out_reps)
-        StageEvent.emit(on_stage, "outbreaks", t0, {"n_outbreaks": n_out})
+        StepEvent.emit("outbreaks", t0, {"n_outbreaks": n_out})
 
         pl_flags = np.zeros(m, dtype=np.uint8)
         pl_flags[comm_reps] |= np.uint8(PlasmidClusterFlags.COMMUNITY_REP)

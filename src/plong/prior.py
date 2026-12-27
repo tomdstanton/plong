@@ -1,6 +1,6 @@
 r"""Precomputed pan-gene neighborhood priors ([`PanPriors`][plong.prior.PanPriors] and [`PriorBuilder`][plong.prior.PriorBuilder]).
 
-Compiles a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database into a compact,
+Compiles a [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database into a compact,
 `.bacz`-serializable orthologous-family synteny prior scaled to full PLSDB cohorts (50,000+
 plasmids) without storing `CodonDeltas` or per-plasmid coordinate tapes:
 
@@ -18,7 +18,7 @@ plasmids) without storing `CodonDeltas` or per-plasmid coordinate tapes:
 """
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import field
 from io import BufferedIOBase, RawIOBase
 from typing import IO, Any, ClassVar, Self
@@ -36,7 +36,7 @@ from baclib.types import Types
 
 from plong._native.prior import NativePrior
 from plong.compact import PanPlasmids
-from plong.io import StageEvent
+from plong.io import StepEvent
 
 
 class PanPrior(View["PanPriors"]):
@@ -126,7 +126,7 @@ class PanPrior(View["PanPriors"]):
 
 
 class PanPriors(RaggedBatch[PanPrior], KeyedBase):
-    r"""Precomputed orthologous-family synteny prior compiled from Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids].
+    r"""Precomputed orthologous-family synteny prior compiled from [`PanPlasmids`][plong.compact.PanPlasmids].
 
     Each row represents one Leiden-collapsed orthologous protein family with its representative
     protein sequence, cohort counts, directional $5'/3'$ entropies and specificities, top-4
@@ -232,7 +232,7 @@ class PanPriors(RaggedBatch[PanPrior], KeyedBase):
 
     @property
     def num_source_plasmids(self) -> int:
-        r"""Number of source plasmids in the compiled Stage-2 cohort."""
+        r"""Number of source plasmids in the compiled pan-plasmid cohort."""
         return int(self.meta[0]) if len(self.meta) >= 1 else 0
 
     @property
@@ -247,7 +247,7 @@ class PanPriors(RaggedBatch[PanPrior], KeyedBase):
 
 
 class PriorBuilder(Tool[PanPlasmids, PanPriors]):
-    r"""Compile a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database into [`PanPriors`][plong.prior.PanPriors].
+    r"""Compile a [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database into [`PanPriors`][plong.prior.PanPriors].
 
     Attributes:
         min_similarity: Minimum BLOSUM62 similarity and CPM resolution in (0, 1] for collapsing
@@ -372,14 +372,11 @@ class PriorBuilder(Tool[PanPlasmids, PanPriors]):
         self,
         pan: PanPlasmids,
         /,
-        *,
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> PanPriors:
-        r"""Compile a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] batch into [`PanPriors`][plong.prior.PanPriors].
+        r"""Compile a [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database into [`PanPriors`][plong.prior.PanPriors].
 
         Args:
-            pan: Source Stage-2 plasmid database.
-            on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] telemetry.
+            pan: Source [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database.
 
         Returns:
             Compiled [`PanPriors`][plong.prior.PanPriors] container ready for `.bacz` storage or
@@ -389,7 +386,7 @@ class PriorBuilder(Tool[PanPlasmids, PanPriors]):
         m_pl = len(pan)
         if m_pl == 0 or pan.total_nodes == 0 or pan.num_proteins == 0:
             out = PanPriors.empty().replace(meta=np.array([m_pl, 0, int(self.max_hops)], dtype=np.int64))
-            StageEvent.emit(on_stage, "prior", t0, {"n_plasmids": m_pl, "n_families": 0, "n_transitions": 0})
+            StepEvent.emit("prior", t0, {"n_plasmids": m_pl, "n_families": 0, "n_transitions": 0})
             return out
 
         t_col = time.perf_counter()
@@ -429,8 +426,7 @@ class PriorBuilder(Tool[PanPlasmids, PanPriors]):
             offsets=rep_seqs.offsets,
             lengths=rep_seqs.lengths,
         )
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "collapse",
             t_col,
             {"n_proteins": pan.num_proteins, "n_families": n_fam},
@@ -438,7 +434,7 @@ class PriorBuilder(Tool[PanPlasmids, PanPriors]):
 
         t_comm = time.perf_counter()
         comm_ids, comm_wts, n_comm = self._compute_communities(m_pl, n_fam, pf_pl, pf_fam, plasmid_counts, conservation)
-        StageEvent.emit(on_stage, "communities", t_comm, {"n_communities": n_comm})
+        StepEvent.emit("communities", t_comm, {"n_communities": n_comm})
 
         t_tr = time.perf_counter()
         rel_offsets = (pan.node_offsets - pan.node_offsets[0]).astype(np.uint32, copy=False)
@@ -496,8 +492,7 @@ class PriorBuilder(Tool[PanPlasmids, PanPriors]):
             lengths=lengths,
             meta=np.array([m_pl, n_comm, int(self.max_hops)], dtype=np.int64),
         )
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "transitions",
             t_tr,
             {

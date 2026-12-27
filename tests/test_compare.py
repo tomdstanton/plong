@@ -1,4 +1,4 @@
-r"""Unit and empirical tests for Stage-3 plasmid comparison (`plong.compare`)."""
+r"""Unit and empirical tests for pairwise plasmid comparison (`plong.compare`)."""
 
 from pathlib import Path
 
@@ -22,14 +22,14 @@ from plong.compare import (
     PlasmidSummaries,
     PlasmidSummary,
 )
-from plong.io import Archive, StageEvent
+from plong.io import Archive, StepEvent
 from plong.tables import GraphTables
 
 DATA_INCN_BACZ = Path(__file__).resolve().parent / "data" / "incn_smart.bacz"
 
 
 class SyntheticCompareBuilder:
-    r"""Deterministic synthetic circular/linear plasmid builder for Stage-3 tests."""
+    r"""Deterministic synthetic circular/linear plasmid builder for comparison tests."""
 
     _CODONS: tuple[bytes, ...] = tuple(
         b"GCT TGT GAT GAA TTT GGT CAT ATT AAA CTG ATG AAT CCT CAA CGT TCT ACT GTT TGG TAT".split()
@@ -111,7 +111,7 @@ class SyntheticCompareBuilder:
         )
 
 
-class TestStage3Compare:
+class TestCompare:
     def test_dihedral_invariance_rotation_and_reverse_complement(self) -> None:
         genes = [(f"g{i}".encode(), SyntheticCompareBuilder.cds(100 + i), 1 if i % 2 == 0 else -1) for i in range(6)]
         rotated = genes[2:] + genes[:2]
@@ -128,9 +128,10 @@ class TestStage3Compare:
                 ]
             )
         )
-        stages: list[StageEvent] = []
-        cmp_batch = Comparator()(pan, on_stage=stages.append)
-        assert [s.stage for s in stages] == ["prefilter", "align", "decompose", "divergence"]
+        steps: list[StepEvent] = []
+        with StepEvent.listen(steps.append):
+            cmp_batch = Comparator()(pan)
+        assert [s.step for s in steps] == ["prefilter", "align", "decompose", "divergence"]
         assert isinstance(cmp_batch.decomps, Decomps)
         assert isinstance(cmp_batch.divergences, Divergences)
         assert isinstance(cmp_batch.plasmids, PlasmidSummaries)
@@ -291,7 +292,7 @@ class TestStage3Compare:
         assert int(cmp_q[0].matched_genes) == 4 and len(cmp_q[0]) == 0
 
         # .bacz BatchStore, Archive.load, Arrow, and empty 0-pair shared-metadata round-trip.
-        bacz_path = tmp_path / "stage3.bacz"
+        bacz_path = tmp_path / "comparisons.bacz"
         cmp_all.save(bacz_path)
         with BatchStore.open(bacz_path) as store:
             loaded = store.to_batch()
@@ -307,12 +308,12 @@ class TestStage3Compare:
 
         empty_cmp = cmp_all[np.zeros(len(cmp_all), dtype=np.bool_)]
         assert len(empty_cmp) == 0 and empty_cmp.plasmids == cmp_all.plasmids
-        empty_path = tmp_path / "empty_stage3.bacz"
+        empty_path = tmp_path / "empty_comparisons.bacz"
         empty_cmp.save(empty_path)
         reloaded_empty = Archive.load(empty_path)
         assert isinstance(reloaded_empty, PlasmidComparisons) and len(reloaded_empty) == 0
 
-    @pytest.mark.skipif(not DATA_INCN_BACZ.is_file(), reason="IncN Stage-1 benchmark archive not present")
+    @pytest.mark.skipif(not DATA_INCN_BACZ.is_file(), reason="IncN Genomes benchmark archive not present")
     def test_empirical_incn_subset_compare(self) -> None:
         g_sub = Genomes.load(DATA_INCN_BACZ)[:8]
         pan = Compactor()(g_sub)

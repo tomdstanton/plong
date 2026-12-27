@@ -22,17 +22,17 @@ print(BenchmarkCharts.environment_admonition_md())
 
 ## Runtime and Cohort Scaling
 
-Each pipeline stage (`extract`, `compact`, `compare`, and `cluster`) is timed in isolation with upstream outputs prepared once per run, alongside end-to-end timing from [FASTA](https://en.wikipedia.org/wiki/FASTA_format) files to final clusters. Hover over any bar or point to inspect exact values; click legend entries to show or hide series.
+Each pipeline step (`extract`, `compact`, `compare`, and `cluster`) is timed in isolation with upstream outputs prepared once per run, alongside end-to-end timing from [FASTA](https://en.wikipedia.org/wiki/FASTA_format) files to final clusters. Hover over any bar or point to inspect exact values; click legend entries to show or hide series.
 
 ```python exec="on" html="1" session="benchmarks"
-print(BenchmarkCharts.stage_runtime_html(include_bundle=True))
+print(BenchmarkCharts.step_runtime_html(include_bundle=True))
 ```
 
 ```python exec="on" html="1" session="benchmarks"
 print(BenchmarkCharts.scaling_html())
 ```
 
-{{ read_csv('stage_summary.csv', colalign=('left', 'right', 'right', 'right', 'right', 'right', 'right', 'right', 'right')) }}
+{{ read_csv('step_summary.csv', colalign=('left', 'right', 'right', 'right', 'right', 'right', 'right', 'right', 'right')) }}
 
 ## Addenbrookes Clustering Accuracy (193 Plasmids)
 
@@ -50,7 +50,7 @@ print(BenchmarkCharts.quality_html())
 
 ## Core Genes per Cluster and Host Tree Transfers
 
-Core gene share (%) follows pling Supplementary Figure 1: for each cluster with at least two plasmids, we find gene families present in every member of that cluster (from Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids]) and divide their combined length by each plasmid's length. For host transfer counts, we project each tool's plasmid clusters onto the `ecoli_cpe.tree` and `kleb_cpe.tree` [Newick](https://en.wikipedia.org/wiki/Newick_format) host trees (`baclib.io.newick` and `PhyloTrees.patristic_distances`) rather than running [Robinson-Foulds](https://en.wikipedia.org/wiki/Robinson%E2%80%93Foulds_metric) directly against host trees, since horizontal transfer moves identical plasmids across distant lineages.
+Core gene share (%) follows pling Supplementary Figure 1: for each cluster with at least two plasmids, we find gene families present in every member of that cluster (from the [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database) and divide their combined length by each plasmid's length. For host transfer counts, we project each tool's plasmid clusters onto the `ecoli_cpe.tree` and `kleb_cpe.tree` [Newick](https://en.wikipedia.org/wiki/Newick_format) host trees (`baclib.io.newick` and `PhyloTrees.patristic_distances`) rather than running [Robinson-Foulds](https://en.wikipedia.org/wiki/Robinson%E2%80%93Foulds_metric) directly against host trees, since horizontal transfer moves identical plasmids across distant lineages.
 
 {{ read_csv('addenbrookes_core_genes.csv', colalign=('left', 'right', 'right', 'right', 'right', 'right')) }}
 

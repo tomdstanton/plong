@@ -1,4 +1,4 @@
-r"""Unit tests for Stage-1/Stage-2/Quotient visualization (`PanPoints`, `PanLinks`, `Visualizer`, HTML, server)."""
+r"""Unit tests for graph visualization (`PanPoints`, `PanLinks`, `Visualizer`, HTML, server)."""
 
 import base64
 import json
@@ -149,13 +149,13 @@ class TestPanTablesAndVisualizer:
         assert widget.link_color_by == "kinds"
         assert widget.show_labels is True
 
-    def test_stage_auto_detection_stage1_quotient_and_max_ring_guard(self, tmp_path: Path) -> None:
+    def test_kind_auto_detection_genomes_quotient_and_max_ring_guard(self, tmp_path: Path) -> None:
         genomes = VizFixtureBuilder.make_genomes()
-        s1_path = tmp_path / "stage1.bacz"
-        genomes.save(s1_path)
+        g_path = tmp_path / "genomes.bacz"
+        genomes.save(g_path)
 
-        insp1 = Visualizer().inspect(s1_path)
-        assert insp1.stage == "stage1"
+        insp1 = Visualizer().inspect(g_path)
+        assert insp1.kind == "genomes"
         assert insp1.batch_type == "Genomes"
         assert insp1.default_view == "plasmids"
         assert list(insp1.views.keys()) == ["plasmids", "pan"]
@@ -164,10 +164,10 @@ class TestPanTablesAndVisualizer:
         assert {"synteny", "homology"} <= set(pl_spec.links["kinds"].to_pylist())
         assert insp1.views["pan"].points.num_rows == 5
 
-        with pytest.raises(ValueError, match="Stage-2 PanPlasmids"):
-            Visualizer(mode="collapsed").inspect(s1_path)
+        with pytest.raises(ValueError, match="PanPlasmids"):
+            Visualizer(mode="collapsed").inspect(g_path)
 
-        insp1_con = Visualizer(mode="constellation").inspect(s1_path)
+        insp1_con = Visualizer(mode="constellation").inspect(g_path)
         assert insp1_con.default_view == "constellation"
         c1_spec = insp1_con.views["constellation"]
         assert c1_spec.points.num_rows == len(genomes) + 5
@@ -178,7 +178,7 @@ class TestPanTablesAndVisualizer:
         q_path = tmp_path / "quotient.bacz"
         q_coll.save(q_path)
         insp_q = Visualizer().inspect(q_path)
-        assert insp_q.stage == "quotient"
+        assert insp_q.kind == "quotient"
         assert insp_q.default_view == "quotient"
         assert insp_q.views["quotient"].points.num_rows == q_coll.total_nodes
 
@@ -193,13 +193,13 @@ class TestPanTablesAndVisualizer:
 
     def test_standalone_html_arrow_ipc_and_ephemeral_server(self, tmp_path: Path) -> None:
         pan = VizFixtureBuilder.make_pan()
-        s2_path = tmp_path / "stage2.bacz"
-        pan.save(s2_path)
+        pan_path = tmp_path / "pan.bacz"
+        pan.save(pan_path)
 
         html_path = tmp_path / "pan.html"
-        doc = Visualizer(min_similarity=0.50).to_html(s2_path, output=html_path)
+        doc = Visualizer(min_similarity=0.50).to_html(pan_path, output=html_path)
         assert html_path.is_file()
-        assert "Stage 2 · PanPlasmids" in doc
+        assert "Pan-Plasmid DB · PanPlasmids" in doc
         assert doc.lower().count("</script>") == 1
 
         m = re.search(r"const PAYLOAD = (\{.*?\});\n", doc)
@@ -229,60 +229,60 @@ class TestPanTablesAndVisualizer:
 
         srv = Visualizer().serve(pan, open_browser=False, startup_timeout_s=5.0, on_listen=_hit_server)
         assert srv["ready_received"] is True
-        assert srv["detected_stage"] == "stage2"
+        assert srv["detected_kind"] == "pan"
         assert fetched["status"] == 200
         assert 'id="cosmo-root"' in fetched["body"]
         assert fetched["beacon_status"] == 204
 
-    def test_stage3_comparisons_viz_auto_detection_html_and_parquet(self, tmp_path: Path) -> None:
+    def test_comparisons_viz_auto_detection_html_and_parquet(self, tmp_path: Path) -> None:
         pan = VizFixtureBuilder.make_pan()
         cmp_batch = Comparator(min_prefilter_sim=0.0, min_gain=0.0)(pan)
-        s3_path = tmp_path / "stage3.bacz"
-        cmp_batch.save(s3_path)
+        cmp_path = tmp_path / "comparisons.bacz"
+        cmp_batch.save(cmp_path)
 
-        insp = Visualizer().inspect(s3_path)
-        assert insp.stage == "stage3"
+        insp = Visualizer().inspect(cmp_path)
+        assert insp.kind == "comparisons"
         assert insp.batch_type == "PlasmidComparisons"
         assert insp.default_view == "backbone"
         assert list(insp.views.keys()) == ["backbone", "cargo", "outbreak"]
         assert insp.views["backbone"].points.num_rows == len(pan)
         assert insp.views["backbone"].links.num_rows >= 1
 
-        with pytest.raises(ValueError, match="Stage-3 PlasmidComparisons"):
-            Visualizer(mode="pan").inspect(s3_path)
-        with pytest.raises(ValueError, match="Stage-3 PlasmidComparisons"):
+        with pytest.raises(ValueError, match="PlasmidComparisons"):
+            Visualizer(mode="pan").inspect(cmp_path)
+        with pytest.raises(ValueError, match="PlasmidComparisons"):
             Visualizer(mode="backbone").inspect(pan)
 
-        html_out = tmp_path / "stage3.html"
-        doc = Visualizer().to_html(s3_path, output=html_out)
+        html_out = tmp_path / "comparisons.html"
+        doc = Visualizer().to_html(cmp_path, output=html_out)
         assert html_out.is_file()
-        assert "Stage 3 · PlasmidComparisons" in doc
-        pts_pq, lnk_pq = Visualizer(mode="backbone").write_parquet(s3_path, tmp_path / "pq", prefix="s3")
+        assert "Pairwise Comparisons · PlasmidComparisons" in doc
+        pts_pq, lnk_pq = Visualizer(mode="backbone").write_parquet(cmp_path, tmp_path / "pq", prefix="cmp")
         assert pq.read_table(pts_pq).num_rows == len(pan)
         assert pq.read_table(lnk_pq).num_rows == insp.views["backbone"].links.num_rows
 
-    def test_stage4_clusters_viz_auto_detection_html_and_parquet(self, tmp_path: Path) -> None:
+    def test_clusters_viz_auto_detection_html_and_parquet(self, tmp_path: Path) -> None:
         pan = VizFixtureBuilder.make_pan()
         cmp_batch = Comparator(min_prefilter_sim=0.0, min_gain=0.0)(pan)
         clusters = Clusterer()(cmp_batch)
-        s4_path = tmp_path / "stage4.bacz"
-        clusters.save(s4_path)
+        cl_path = tmp_path / "clusters.bacz"
+        clusters.save(cl_path)
 
-        insp = Visualizer().inspect(s4_path)
-        assert insp.stage == "stage4"
+        insp = Visualizer().inspect(cl_path)
+        assert insp.kind == "clusters"
         assert insp.batch_type == "PlasmidClusters"
         assert insp.default_view == "communities"
         assert list(insp.views.keys()) == ["communities", "subtypes", "outbreaks"]
         assert insp.views["communities"].points.num_rows == len(pan)
         assert insp.views["communities"].point_color_by == "community_ids"
 
-        with pytest.raises(ValueError, match="Stage-4 PlasmidClusters"):
-            Visualizer(mode="pan").inspect(s4_path)
-        with pytest.raises(ValueError, match="Stage-4 PlasmidClusters"):
+        with pytest.raises(ValueError, match="PlasmidClusters"):
+            Visualizer(mode="pan").inspect(cl_path)
+        with pytest.raises(ValueError, match="PlasmidClusters"):
             Visualizer(mode="communities").inspect(pan)
 
-        html_out = tmp_path / "stage4.html"
-        doc = Visualizer().to_html(s4_path, output=html_out)
-        assert html_out.is_file() and "Stage 4 · PlasmidClusters" in doc
-        pts_pq, _ = Visualizer(mode="subtypes").write_parquet(s4_path, tmp_path / "pq4", prefix="s4")
+        html_out = tmp_path / "clusters.html"
+        doc = Visualizer().to_html(cl_path, output=html_out)
+        assert html_out.is_file() and "Plasmid Clusters · PlasmidClusters" in doc
+        pts_pq, _ = Visualizer(mode="subtypes").write_parquet(cl_path, tmp_path / "pq4", prefix="cl")
         assert pq.read_table(pts_pq).num_rows == len(pan)

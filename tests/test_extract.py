@@ -1,4 +1,4 @@
-r"""Unit and empirical integration tests for Stage-1 plasmid FASTA extraction (`plong.extract`)."""
+r"""Unit and empirical integration tests for plasmid gene-order extraction (`plong.extract`)."""
 
 import gzip
 from pathlib import Path
@@ -11,14 +11,14 @@ from baclib.seq.genome import GeneNode, Genomes
 from baclib.seq.models import Seqs
 
 from plong.extract import Extractor, Plasmid, Plasmids
-from plong.io import Archive, StageEvent
+from plong.io import Archive, StepEvent
 from plong.pipeline import PlongPipeline
 
 DATA_SEQUENCES = Path(__file__).resolve().parent / "data" / "sequences.fasta"
 
 
 class SyntheticPlasmidFactory:
-    r"""Deterministic synthetic prokaryotic coding plasmid builder for Stage-1 tests."""
+    r"""Deterministic synthetic prokaryotic coding plasmid builder for extraction tests."""
 
     _SD_SPACER: bytes = b"AAGGAGGTGATAA"
     _INTERGENIC_A: bytes = (
@@ -135,12 +135,12 @@ class TestExtractorTopologyAndGrouping:
         with gzip.open(in_dir / "bin_beta.fasta.gz", "wb") as gz_fh:
             gz_fh.write(b">closed_1 [topology=circular]\n" + c3 + b"\n")
 
-        by_record = PlongPipeline(extractor=Extractor(per_file=False)).run_files(in_dir, target_stage="genomes")
+        by_record = PlongPipeline(extractor=Extractor(per_file=False)).run_files(in_dir, target="genomes")
         assert len(by_record) == 3
         assert by_record.names.tolist() == [b"ctg1", b"ctg2", b"closed_1"]
         assert by_record.circular.tolist() == [False, False, True]
 
-        by_file = PlongPipeline(extractor=Extractor(per_file=True)).run_files(in_dir, target_stage="genomes")
+        by_file = PlongPipeline(extractor=Extractor(per_file=True)).run_files(in_dir, target="genomes")
         assert len(by_file) == 2
         assert by_file.names.tolist() == [b"bin_alpha", b"bin_beta"]
         assert by_file.circular.tolist() == [False, True]
@@ -148,16 +148,17 @@ class TestExtractorTopologyAndGrouping:
         assert len(by_file[0]) == 5
         assert not np.any(by_file.is_cross_contig_edges)
 
-    def test_zero_orf_records_and_stage_callbacks(self, tmp_path: Path) -> None:
+    def test_zero_orf_records_and_step_callbacks(self, tmp_path: Path) -> None:
         tiny_nc = b"ACGT" * 20
         coding = SyntheticPlasmidFactory.make_plasmid(n_orfs=2)
         fa = tmp_path / "with_cryptic.fa"
         fa.write_bytes(b">cryptic_0\n" + tiny_nc + b"\n>active_1\n" + coding + b"\n")
 
-        stages: list[StageEvent] = []
-        plasmids = Extractor(circular=True)(Archive.read_fasta(fa), on_stage=stages.append)
-        assert [s.stage for s in stages] == ["ingest", "genes", "genomes"]
-        assert stages[-1].to_dict()["metrics"]["n_zero_orf"] == 1
+        steps: list[StepEvent] = []
+        with StepEvent.listen(steps.append):
+            plasmids = Extractor(circular=True)(Archive.read_fasta(fa))
+        assert [s.step for s in steps] == ["ingest", "genes", "genomes"]
+        assert steps[-1].to_dict()["metrics"]["n_zero_orf"] == 1
         assert len(plasmids) == 2
         assert len(plasmids[0]) == 0
         assert len(plasmids[1]) == 2
@@ -209,11 +210,12 @@ class TestExtractorTopologyAndGrouping:
         reason="Empirical PLSDB fixture not cached locally.",
     )
     def test_empirical_incn_plsdb_cohort(self, tmp_path: Path) -> None:
-        stages: list[StageEvent] = []
+        steps: list[StepEvent] = []
         seqs = Archive.read_fasta(DATA_SEQUENCES)
-        plasmids = Extractor(circular=True)(seqs, on_stage=stages.append)
-        genes_stage = next(s for s in stages if s.stage == "genes")
-        assert int(genes_stage.metrics["n_trained_models"]) >= 1
+        with StepEvent.listen(steps.append):
+            plasmids = Extractor(circular=True)(seqs)
+        genes_step = next(s for s in steps if s.step == "genes")
+        assert int(genes_step.metrics["n_trained_models"]) >= 1
         assert len(plasmids) == len(seqs) > 0
         assert np.all(plasmids.circular)
         assert plasmids.total_nodes >= 20 * len(seqs)
@@ -228,14 +230,12 @@ class TestExtractorTopologyAndGrouping:
 class TestSmartGeneFinderTraining:
     def test_small_cohort_falls_back_to_meta(self) -> None:
         seq = SyntheticPlasmidFactory.make_plasmid(n_orfs=3)
-        stages: list[StageEvent] = []
-        plasmids = Extractor(circular=True)(
-            Seqs.from_parts([b"small_1", b"small_2"], [seq, seq]),
-            on_stage=stages.append,
-        )
-        genes_stage = next(s for s in stages if s.stage == "genes")
-        assert genes_stage.metrics["n_trained_models"] == 0
-        assert genes_stage.metrics["n_meta_contigs"] == 2
+        steps: list[StepEvent] = []
+        with StepEvent.listen(steps.append):
+            plasmids = Extractor(circular=True)(Seqs.from_parts([b"small_1", b"small_2"], [seq, seq]))
+        genes_step = next(s for s in steps if s.step == "genes")
+        assert genes_step.metrics["n_trained_models"] == 0
+        assert genes_step.metrics["n_meta_contigs"] == 2
         assert len(plasmids) == 2
         assert np.all(plasmids.node_lengths == 3)
 
@@ -263,18 +263,20 @@ class TestSmartGeneFinderTraining:
         seq_parts.extend([bound_seq, mid_seq])
 
         batch = Seqs.from_parts(ids, seq_parts)
-        stages: list[StageEvent] = []
-        plasmids = Extractor(circular=True)(batch, on_stage=stages.append)
-        genes_stage = next(s for s in stages if s.stage == "genes")
+        steps: list[StepEvent] = []
+        with StepEvent.listen(steps.append):
+            plasmids = Extractor(circular=True)(batch)
+        genes_step = next(s for s in steps if s.step == "genes")
 
-        assert genes_stage.metrics["n_trained_models"] == 2
-        assert genes_stage.metrics["n_meta_contigs"] == 1
+        assert genes_step.metrics["n_trained_models"] == 2
+        assert genes_step.metrics["n_meta_contigs"] == 1
         assert len(plasmids) == len(ids)
         assert np.all(plasmids.node_lengths >= 4)
         assert len(set(plasmids.seqs.ids.tolist())) == plasmids.total_nodes
 
-        meta_stages: list[StageEvent] = []
-        Extractor(gene_finder=GeneFinder(meta=True), circular=True)(batch, on_stage=meta_stages.append)
-        meta_genes = next(s for s in meta_stages if s.stage == "genes")
+        meta_steps: list[StepEvent] = []
+        with StepEvent.listen(meta_steps.append):
+            Extractor(gene_finder=GeneFinder(meta=True), circular=True)(batch)
+        meta_genes = next(s for s in meta_steps if s.step == "genes")
         assert meta_genes.metrics["n_trained_models"] == 0
         assert meta_genes.metrics["n_meta_contigs"] == len(ids)

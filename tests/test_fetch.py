@@ -153,7 +153,7 @@ class TestPlongFetch:
         assert res_all["n_kept"] == 2
         assert res_all["n_circular"] == 1
         genomes = PlongPipeline(extractor=Extractor(gene_finder=GeneFinder(meta=True))).run_files(
-            [out_all], target_stage="genomes"
+            [out_all], target="genomes"
         )
         circ_by_name = {
             bytes(nm): bool(c) for nm, c in zip(genomes.names.tolist(), genomes.circular.tolist(), strict=True)
@@ -185,7 +185,7 @@ class TestPlongFetch:
 
         pan_v1_path = tmp_path / "pan_v1.bacz"
         pipe = PlongPipeline(extractor=Extractor(gene_finder=GeneFinder(meta=True)), compactor=Compactor())
-        pan_v1 = pipe.run_files([v1_seqs], target_stage="pan")
+        pan_v1 = pipe.run_files([v1_seqs], target="pan")
         Archive.save_atomic(pan_v1, pan_v1_path)
         assert len(pan_v1) == 1
 
@@ -197,7 +197,7 @@ class TestPlongFetch:
         assert all("NZ_CIRC01.1" not in batch for batch in client_v2.fetch_calls)
         assert res["n_kept"] == 1
 
-        pan_v2 = pipe.run_files([delta_path], target_stage="pan", base=pan_v1_path)
+        pan_v2 = pipe.run_files([delta_path], target="pan", base=pan_v1_path)
         assert isinstance(pan_v2, PanPlasmids)
         assert len(pan_v2) == 2
         assert b"NZ_CIRC01.1" in pan_v2 and b"NZ_CIRC02.1" in pan_v2

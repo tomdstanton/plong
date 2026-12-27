@@ -16,7 +16,7 @@ class BenchmarkCharts:
     """Interactive xy chart and summary builders consumed by docs/benchmarks.md."""
 
     ASSETS_DIR: ClassVar[Path] = Path(__file__).resolve().parent.parent / "docs" / "assets" / "benchmarks"
-    _STAGE_ORDER: ClassVar[tuple[tuple[str, str], ...]] = (
+    _STEP_ORDER: ClassVar[tuple[tuple[str, str], ...]] = (
         ("extract", "Extract"),
         ("compact", "Compact"),
         ("compare", "Compare"),
@@ -91,7 +91,7 @@ class BenchmarkCharts:
         rf = cls._load_json("summary.json", assets_dir)["within_community_rf"]
         return (
             f"Inside plong's multi-member addenbrookes communities ($n = {rf['n_communities']}$ "
-            "communities of size 4–50), [UPGMA](https://en.wikipedia.org/wiki/UPGMA) trees built from Stage-3 "
+            "communities of size 4–50), [UPGMA](https://en.wikipedia.org/wiki/UPGMA) trees built from pairwise "
             "structural distance ($1 - S_{\\text{struct}}$) vs. [Average Nucleotide Identity](https://en.wikipedia.org/wiki/Average_nucleotide_identity) "
             "distance ($1 - \\text{ANI}$) have a mean normalized unrooted "
             f"[Robinson-Foulds](https://en.wikipedia.org/wiki/Robinson%E2%80%93Foulds_metric) distance of {rf['mean_rf']:.3f} "
@@ -115,22 +115,22 @@ class BenchmarkCharts:
         )
 
     @classmethod
-    def stage_runtime_html(cls, *, include_bundle: bool = True, assets_dir: Path | None = None) -> str:
-        """Render the grouped per-stage runtime chart (median ms) across both datasets."""
+    def step_runtime_html(cls, *, include_bundle: bool = True, assets_dir: Path | None = None) -> str:
+        """Render the grouped per-step runtime chart (median ms) across both datasets."""
         bench = cls._load_json("pytest_benchmark.json", assets_dir)
         by_key: dict[tuple[str, str], float] = {}
         for entry in bench.get("benchmarks", ()):
-            if entry.get("group") != "stages":
+            if entry.get("group") != "steps":
                 continue
             extra = entry.get("extra_info", {})
             ds = str(extra.get("dataset", ""))
-            st = str(extra.get("stage", ""))
+            st = str(extra.get("step", ""))
             if ds and st:
                 by_key[(ds, st)] = float(entry["stats"]["median"]) * 1000.0
 
-        labels = [label for _, label in cls._STAGE_ORDER]
-        rd_ms = [round(by_key.get(("russian_doll", key), 0.0), 2) for key, _ in cls._STAGE_ORDER]
-        adden_ms = [round(by_key.get(("addenbrookes", key), 0.0), 2) for key, _ in cls._STAGE_ORDER]
+        labels = [label for _, label in cls._STEP_ORDER]
+        rd_ms = [round(by_key.get(("russian_doll", key), 0.0), 2) for key, _ in cls._STEP_ORDER]
+        adden_ms = [round(by_key.get(("addenbrookes", key), 0.0), 2) for key, _ in cls._STEP_ORDER]
         max_ms = max((*rd_ms, *adden_ms, 1.0))
 
         chart = xy.column_chart(
@@ -144,18 +144,18 @@ class BenchmarkCharts:
                 corner_radius=4.0,
                 opacity=0.9,
             ),
-            xy.x_axis(label="Pipeline Stage", grid=False),
+            xy.x_axis(label="Pipeline Step", grid=False),
             xy.y_axis(label="Median Runtime (ms, lower is better)", domain=(0.0, max_ms * 1.15)),
             xy.legend(loc="outside top"),
             xy.tooltip(show=True),
             xy.modebar(show=False),
             cls._live_theme(),
-            title="Per-Stage Pipeline Runtime (Median ms)",
+            title="Per-Step Pipeline Runtime (Median ms)",
             width="100%",
             height=380,
             navigation=False,
         )
-        return cls._render_card(chart, "plong-chart-stages", include_bundle=include_bundle)
+        return cls._render_card(chart, "plong-chart-steps", include_bundle=include_bundle)
 
     @classmethod
     def scaling_html(cls, *, include_bundle: bool = False, assets_dir: Path | None = None) -> str:
@@ -166,9 +166,9 @@ class BenchmarkCharts:
         for entry in bench.get("benchmarks", ()):
             extra = entry.get("extra_info", {})
             if (
-                entry.get("group") == "stages"
+                entry.get("group") == "steps"
                 and extra.get("dataset") == "addenbrookes"
-                and extra.get("stage") == "end_to_end"
+                and extra.get("step") == "end_to_end"
                 and int(extra.get("n_plasmids", 0)) not in seen_sizes
             ):
                 items.append(entry)

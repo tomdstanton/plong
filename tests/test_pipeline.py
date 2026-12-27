@@ -97,7 +97,7 @@ class TestPlongPipelines:
         ext_meta = Extractor(gene_finder=GeneFinder(meta=True), circular=True)
         assert ext_meta.is_streamable
 
-        # Build base Stage-2 database from first 2 plasmids, then extend via BoundTool
+        # Build base pan-plasmid database from first 2 plasmids, then extend via BoundTool
         base_pan = (ext_meta | Compactor())(seqs[:2])
         bound_inc = Compactor().bind_targets(base_pan)
         assert isinstance(bound_inc, BoundTool)
@@ -142,13 +142,13 @@ class TestPlongPipelines:
         assert streamed_hits == expected_hits
         assert streamed_hits.query_names.tolist() == expected_hits.query_names.tolist()
 
-        # Negative streaming guard on non-meta Extractor and non-streamable stages
+        # Negative streaming guard on non-meta Extractor and non-streamable tools
         for blocked in (Extractor(), Compactor(), Comparator(), Clusterer(), PlongPipeline()):
             assert not blocked.is_streamable
             with pytest.raises(TypeError, match="not streamable"):
                 blocked.to_store([seqs], tmp_path / "never.bacz")
 
-    def test_run_files_across_all_stage_archives(self, tmp_path: Path) -> None:
+    def test_run_files_across_all_archives(self, tmp_path: Path) -> None:
         seqs = _PipelineFixtures.make_seqs()
         fa_path = tmp_path / "cohort.fna"
         fa_path.write_bytes(
@@ -159,20 +159,20 @@ class TestPlongPipelines:
             comparator=Comparator(min_prefilter_sim=0.0, min_gain=0.0),
         )
 
-        s1 = pipe.run_files(fa_path, target_stage="genomes")
-        s2 = pipe.run_files(fa_path, target_stage="pan")
-        s3 = pipe.run_files(fa_path, target_stage="comparisons")
-        s4 = pipe.run_files(fa_path, target_stage="clusters")
+        s1 = pipe.run_files(fa_path, target="genomes")
+        s2 = pipe.run_files(fa_path, target="pan")
+        s3 = pipe.run_files(fa_path, target="comparisons")
+        s4 = pipe.run_files(fa_path, target="clusters")
 
         p1, p2, p3 = tmp_path / "s1.bacz", tmp_path / "s2.bacz", tmp_path / "s3.bacz"
         s1.save(p1)
         s2.save(p2)
         s3.save(p3)
 
-        assert pipe.run_files(p1, target_stage="pan") == s2
-        assert pipe.run_files(p2, target_stage="comparisons") == s3
-        assert pipe.run_files(p2, target_stage="clusters") == s4
-        assert pipe.run_files(p3, target_stage="clusters") == s4
+        assert pipe.run_files(p1, target="pan") == s2
+        assert pipe.run_files(p2, target="comparisons") == s3
+        assert pipe.run_files(p2, target="clusters") == s4
+        assert pipe.run_files(p3, target="clusters") == s4
 
-        with pytest.raises(TypeError, match="Stage-3 PlasmidComparisons"):
-            pipe.run_files(p3, target_stage="pan")
+        with pytest.raises(TypeError, match="PlasmidComparisons"):
+            pipe.run_files(p3, target="pan")

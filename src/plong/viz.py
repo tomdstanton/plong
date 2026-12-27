@@ -10,7 +10,7 @@ graph, or in-memory container ([`Assemblies`][baclib.seq.assembly.Assemblies],
 [Cosmograph](https://cosmograph.app/) widgets, or standalone [WebGL](https://en.wikipedia.org/wiki/WebGL) HTML viewers.
 
 Examples:
-    Convert a Stage-1 plasmid batch to Arrow node and edge tables:
+    Convert an extracted `Genomes` batch to Arrow node and edge tables:
 
     ```python
     from baclib.seq.gene import GeneFinder
@@ -98,10 +98,10 @@ class VizViewSpec(Struct):
 
 
 class VizInspection(Struct):
-    r"""Stage-resolved visualization bundle returned by [`Visualizer.inspect`][plong.viz.Visualizer.inspect]."""
+    r"""Resolved visualization bundle returned by [`Visualizer.inspect`][plong.viz.Visualizer.inspect]."""
 
-    stage: str
-    stage_badge: str
+    kind: str
+    badge: str
     batch_type: str
     title: str
     summary_metrics: dict[str, int | float | str]
@@ -174,16 +174,18 @@ class _VizHttpServer(http.server.ThreadingHTTPServer):
 
 
 class Visualizer(Struct):
-    r"""Stage-aware Arrow, Parquet, [Cosmograph](https://cosmograph.app/) widget, and WebGL HTML viewer for plong.
+    r"""Auto-detecting Arrow, Parquet, [Cosmograph](https://cosmograph.app/) widget, and WebGL HTML viewer for plong.
 
-    Automatically detects Stage-0 [`Assemblies`][baclib.seq.assembly.Assemblies], Stage-1
-    [`Genomes`][baclib.seq.genome.Genomes], Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids],
-    Stage-3 [`PlasmidComparisons`][plong.compare.PlasmidComparisons], Stage-4
-    [`PlasmidClusters`][plong.cluster.PlasmidClusters], [`SearchHits`][plong.search.SearchHits],
-    and [`QuotientGraphs`][baclib.graph.models.QuotientGraphs] from `.bacz` / `.gfa` paths or objects.
+    Automatically detects assembly graphs ([`Assemblies`][baclib.seq.assembly.Assemblies]),
+    gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes]), pan-plasmid databases
+    ([`PanPlasmids`][plong.compact.PanPlasmids]), pairwise comparisons
+    ([`PlasmidComparisons`][plong.compare.PlasmidComparisons]), plasmid clusters
+    ([`PlasmidClusters`][plong.cluster.PlasmidClusters]), search hits
+    ([`SearchHits`][plong.search.SearchHits]), and quotient graphs
+    ([`QuotientGraphs`][baclib.graph.models.QuotientGraphs]) from `.bacz` / `.gfa` paths or objects.
 
     Attributes:
-        mode: Graph view mode (`"auto"` chooses all switchable views appropriate for the stage).
+        mode: Graph view mode (`"auto"` chooses all switchable views appropriate for the detected archive).
         min_similarity: Optional similarity cutoff overriding each view's default threshold.
         include_homology: Whether to emit homology edges alongside synteny edges on gene views.
         max_ring_orfs: Maximum total ORFs before `mode="auto"` omits uncollapsed plasmid rings.
@@ -202,7 +204,7 @@ class Visualizer(Struct):
 html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #16181d; color: #e6e8ee; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; flex-direction: column; }
 #plong-hud { height: 44px; min-height: 44px; padding: 0 14px; background: #1c1f26; border-bottom: 1px solid rgba(255, 255, 255, 0.09); display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; user-select: none; box-sizing: border-box; }
 .hud-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.stage-badge { background: linear-gradient(135deg, #2563eb, #0ea5e9); color: #fff; font-weight: 600; padding: 3px 9px; border-radius: 999px; font-size: 11px; letter-spacing: 0.2px; white-space: nowrap; }
+.kind-badge { background: linear-gradient(135deg, #2563eb, #0ea5e9); color: #fff; font-weight: 600; padding: 3px 9px; border-radius: 999px; font-size: 11px; letter-spacing: 0.2px; white-space: nowrap; }
 .hud-title { font-weight: 600; color: #f4f6fb; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
 .hud-metrics { color: #9ba3b4; white-space: nowrap; }
 .view-tabs { display: flex; align-items: center; background: #111318; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 7px; padding: 2px; gap: 2px; }
@@ -483,18 +485,18 @@ try { await mountView(activeView, showHomology); } finally {
         )
 
     def inspect(self, target: VizTarget, *, title: str | None = None) -> VizInspection:
-        r"""Detect the stage of `target` and build all applicable Arrow graph views.
+        r"""Detect the archive kind of `target` and build all applicable Arrow graph views.
 
         Args:
             target: Path to any plong `.bacz` / `.gfa` archive or supported in-memory container.
             title: Optional display title override (uses filename or container class name when `None`).
 
         Returns:
-            [`VizInspection`][plong.viz.VizInspection] containing detected stage metadata and view tables.
+            [`VizInspection`][plong.viz.VizInspection] containing detected container metadata and view tables.
 
         Raises:
             TypeError: If `target` is not a supported archive or batch type.
-            ValueError: If `self.mode` is incompatible with the detected stage.
+            ValueError: If `self.mode` is incompatible with the detected archive kind.
         """
         if isinstance(target, VizInspection):
             return target
@@ -504,7 +506,7 @@ try { await mountView(activeView, showHomology); } finally {
 
         if isinstance(obj, Assemblies):
             if self.mode not in ("auto", "assembly", "plasmids"):
-                raise ValueError(f"Mode {self.mode!r} is not supported for Stage-0 Assemblies.")
+                raise ValueError(f"Mode {self.mode!r} is not supported for Assemblies.")
             asm_pts, asm_lnks, asm_dna = GraphTables.from_assemblies(obj)
             views_a: dict[str, VizViewSpec] = {}
             aa_seqs_a = Seqs.empty()
@@ -545,8 +547,8 @@ try { await mountView(activeView, showHomology); } finally {
                     )
             def_v = "assembly" if "assembly" in views_a else "plasmids"
             return VizInspection(
-                stage="assembly",
-                stage_badge="Stage 0 · Assemblies",
+                kind="assemblies",
+                badge="Assembly Graph · Assemblies",
                 batch_type=type(obj).__name__,
                 title=disp_title,
                 summary_metrics={
@@ -575,8 +577,8 @@ try { await mountView(activeView, showHomology); } finally {
                 default_size_by="lengths_bp",
             )
             return VizInspection(
-                stage="search",
-                stage_badge="Search · SearchHits",
+                kind="search",
+                badge="Search Hits · SearchHits",
                 batch_type=type(obj).__name__,
                 title=disp_title,
                 summary_metrics={
@@ -593,7 +595,7 @@ try { await mountView(activeView, showHomology); } finally {
 
         if isinstance(obj, PlasmidClusters):
             if self.mode not in ("auto", "communities", "subtypes", "outbreaks"):
-                raise ValueError(f"Mode {self.mode!r} is not supported for Stage-4 PlasmidClusters.")
+                raise ValueError(f"Mode {self.mode!r} is not supported for PlasmidClusters.")
             s4_order: list[Literal["communities", "subtypes", "outbreaks"]] = (
                 ["communities", "subtypes", "outbreaks"] if self.mode == "auto" else [self.mode]
             )
@@ -614,8 +616,8 @@ try { await mountView(activeView, showHomology); } finally {
                 for vk in s4_order
             }
             return VizInspection(
-                stage="stage4",
-                stage_badge="Stage 4 · PlasmidClusters",
+                kind="clusters",
+                badge="Plasmid Clusters · PlasmidClusters",
                 batch_type=type(obj).__name__,
                 title=disp_title,
                 summary_metrics={
@@ -629,11 +631,11 @@ try { await mountView(activeView, showHomology); } finally {
             )
 
         if self.mode in ("communities", "subtypes", "outbreaks"):
-            raise ValueError(f"Mode {self.mode!r} requires a Stage-4 PlasmidClusters database.")
+            raise ValueError(f"Mode {self.mode!r} requires a PlasmidClusters archive.")
 
         if isinstance(obj, PlasmidComparisons):
             if self.mode not in ("auto", "backbone", "cargo", "outbreak"):
-                raise ValueError(f"Mode {self.mode!r} is not supported for Stage-3 PlasmidComparisons.")
+                raise ValueError(f"Mode {self.mode!r} is not supported for PlasmidComparisons.")
             s3_order: list[Literal["backbone", "cargo", "outbreak"]] = (
                 ["backbone", "cargo", "outbreak"] if self.mode == "auto" else [self.mode]
             )
@@ -655,8 +657,8 @@ try { await mountView(activeView, showHomology); } finally {
                 for vk in s3_order
             }
             return VizInspection(
-                stage="stage3",
-                stage_badge="Stage 3 · PlasmidComparisons",
+                kind="comparisons",
+                badge="Pairwise Comparisons · PlasmidComparisons",
                 batch_type=type(obj).__name__,
                 title=disp_title,
                 summary_metrics={"n_plasmids": obj.num_plasmids, "n_pairs": len(obj)},
@@ -665,7 +667,7 @@ try { await mountView(activeView, showHomology); } finally {
             )
 
         if self.mode in ("backbone", "cargo", "outbreak"):
-            raise ValueError(f"Mode {self.mode!r} requires a Stage-3 PlasmidComparisons database.")
+            raise ValueError(f"Mode {self.mode!r} requires a PlasmidComparisons archive.")
 
         if isinstance(obj, PanPlasmids):
             eff_sim = 0.70 if self.min_similarity is None else float(self.min_similarity)
@@ -730,8 +732,8 @@ try { await mountView(activeView, showHomology); } finally {
                     dna_ids=v_dna,
                 )
             return VizInspection(
-                stage="stage2",
-                stage_badge="Stage 2 · PanPlasmids",
+                kind="pan",
+                badge="Pan-Plasmid DB · PanPlasmids",
                 batch_type=type(obj).__name__,
                 title=disp_title,
                 summary_metrics={
@@ -751,7 +753,7 @@ try { await mountView(activeView, showHomology); } finally {
         if isinstance(obj, Genomes):
             if self.mode == "collapsed":
                 raise ValueError(
-                    "Mode 'collapsed' requires a Stage-2 PanPlasmids database; run `plong compact` first "
+                    "Mode 'collapsed' requires a PanPlasmids database; run `plong compact` first "
                     "or use `--mode plasmids` / `--mode pan`."
                 )
             if self.mode == "auto":
@@ -788,8 +790,8 @@ try { await mountView(activeView, showHomology); } finally {
                 for vk in g_order
             }
             return VizInspection(
-                stage="stage1",
-                stage_badge="Stage 1 · Genomes",
+                kind="genomes",
+                badge="Gene Graphs · Genomes",
                 batch_type=type(obj).__name__,
                 title=disp_title,
                 summary_metrics={
@@ -815,8 +817,8 @@ try { await mountView(activeView, showHomology); } finally {
             default_size_by="plasmid_counts",
         )
         return VizInspection(
-            stage="quotient",
-            stage_badge="Quotient · QuotientGraph",
+            kind="quotient",
+            badge="Quotient Graph · QuotientGraph",
             batch_type=type(obj).__name__,
             title=disp_title,
             summary_metrics={"n_groups": q_spec.points.num_rows, "n_links": q_spec.links.num_rows},
@@ -953,8 +955,8 @@ try { await mountView(activeView, showHomology); } finally {
             }
 
         payload = {
-            "stage": insp.stage,
-            "stage_badge": insp.stage_badge,
+            "kind": insp.kind,
+            "badge": insp.badge,
             "title": insp.title,
             "default_view": insp.default_view,
             "view_order": list(insp.views.keys()),
@@ -972,7 +974,7 @@ try { await mountView(activeView, showHomology); } finally {
         note_html = f'<span class="hud-note">{html.escape(" | ".join(insp.notes))}</span>' if insp.notes else ""
         safe_title, safe_badge, safe_metrics = (
             html.escape(insp.title),
-            html.escape(insp.stage_badge),
+            html.escape(insp.badge),
             html.escape(metric_text),
         )
 
@@ -985,7 +987,7 @@ try { await mountView(activeView, showHomology); } finally {
             "</head>\n<body>\n"
             '<header id="plong-hud">\n'
             '  <div class="hud-group">\n'
-            f'    <span class="stage-badge">{safe_badge}</span>\n'
+            f'    <span class="kind-badge">{safe_badge}</span>\n'
             f'    <span class="hud-title" title="{safe_title}">{safe_title}</span>\n'
             f'    <span class="hud-metrics">{safe_metrics}</span>\n'
             "  </div>\n"
@@ -1077,7 +1079,7 @@ try { await mountView(activeView, showHomology); } finally {
             "url": url,
             "port": actual_port,
             "ready_received": server.ready_event.is_set(),
-            "detected_stage": insp.stage,
+            "detected_kind": insp.kind,
             "batch_type": insp.batch_type,
             "default_view": insp.default_view,
             "views": list(insp.views.keys()),

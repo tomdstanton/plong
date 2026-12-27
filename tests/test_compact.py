@@ -1,4 +1,4 @@
-r"""Unit and empirical integration tests for Stage-2 plasmid compaction (`plong.compact`)."""
+r"""Unit and empirical integration tests for pan-plasmid compaction (`plong.compact`)."""
 
 from pathlib import Path
 
@@ -13,13 +13,13 @@ from baclib.seq.orf import Orfs
 
 from plong.compact import Compactor, PanPlasmid, PanPlasmids
 from plong.extract import Extractor
-from plong.io import Archive, StageEvent
+from plong.io import Archive, StepEvent
 
 DATA_INCN_BACZ = Path(__file__).resolve().parent / "data" / "incn_smart.bacz"
 
 
 class SyntheticPanBuilder:
-    r"""Deterministic synthetic plasmid `Genomes` and FASTA builder for Stage-2 tests."""
+    r"""Deterministic synthetic plasmid `Genomes` and FASTA builder for compaction tests."""
 
     _CODONS: tuple[bytes, ...] = tuple(
         b"GCT TGT GAT GAA TTT GGT CAT ATT AAA CTG ATG AAT CCT CAA CGT TCT ACT GTT TGG TAT".split()
@@ -138,10 +138,11 @@ class TestCompactorCore:
             ]
         )
 
-        stages: list[StageEvent] = []
+        steps: list[StepEvent] = []
         progress_msgs: list[str] = []
-        pan = Compactor()(genomes, on_stage=stages.append, on_progress=progress_msgs.append)
-        assert [s.stage for s in stages] == ["ingest", "deduplicate", "homology", "codons", "conservation"]
+        with StepEvent.listen(steps.append):
+            pan = Compactor()(genomes, on_progress=progress_msgs.append)
+        assert [s.step for s in steps] == ["ingest", "deduplicate", "homology", "codons", "conservation"]
         assert len(progress_msgs) >= 4 and any("homology" in m for m in progress_msgs)
         assert len(pan) == 4
         assert pan.total_nodes == genomes.total_nodes
@@ -166,9 +167,7 @@ class TestCompactorCore:
         # All-zero-ORF cohort
         zero_g = SyntheticPanBuilder.build_genomes([(b"z1", True, []), (b"z2", False, [])])
         zero_pan = Compactor()(zero_g)
-        assert len(zero_pan) == 2
-        assert zero_pan.total_nodes == 0
-        assert zero_pan.num_alleles == 0
+        assert len(zero_pan) == 2 and zero_pan.total_nodes == 0 and zero_pan.num_alleles == 0
 
     def test_emergent_mobile_hub_conservation_and_collapse_quotient(self, monkeypatch: pytest.MonkeyPatch) -> None:
         rep_a = SyntheticPanBuilder.make_cds(101, 140)
@@ -202,9 +201,10 @@ class TestCompactorCore:
             )
 
         cohort_g = SyntheticPanBuilder.build_genomes(spec)
-        stages: list[StageEvent] = []
-        pan = Compactor()(cohort_g, on_stage=stages.append)
-        assert int(stages[2].metrics["n_candidates"]) >= 1
+        steps: list[StepEvent] = []
+        with StepEvent.listen(steps.append):
+            pan = Compactor()(cohort_g)
+        assert int(steps[2].metrics["n_candidates"]) >= 1
         monkeypatch.setattr(Compactor, "_QUERY_TILE_SIZE", 2)
         assert Compactor()(cohort_g) == pan
         p_ids = pan.active_protein_ids
@@ -277,16 +277,16 @@ class TestCompactorCore:
         assert len(kept) == 2
         assert kept.names.tolist() == [b"p1", b"p1"]
 
-        # Direct FASTA vs Stage-1 .bacz equivalence via `|` ChainPipeline
+        # Direct FASTA vs Genomes .bacz equivalence via `|` ChainPipeline
         sd = b"AAGGAGGTGATAA"
         sp = b"GCTAGCTAGCATCGATCGATGCTAGCTAGCATCGATCGATGCTAGCTAGCATCGATCGAT" * 2
         orf_a = b"ATG" + (b"GCTGAAATCCTGAAAGCTGTTGACGAAGCTATCAAACTGGAAGCTGTTGACATCCTGAAA" * 8) + b"TAA"
         orf_b = b"ATG" + (b"GTTAACATCCTGGAAGCTGACAAACTGGTTGAAATCCTGAAAGCTGTTGACGAAGCTATC" * 8) + b"TAA"
         fa = tmp_path / "raw.fna"
         fa.write_bytes(b">fa_p1\n" + sp + sd + orf_a + sp + sd + orf_b + sp + b"\n")
-        st1 = tmp_path / "stage1.bacz"
-        Extractor(circular=True)(Archive.read_fasta(fa)).save(st1)
-        pan_from_bacz = Compactor()(Genomes.load(st1))
+        g_path = tmp_path / "genomes.bacz"
+        Extractor(circular=True)(Archive.read_fasta(fa)).save(g_path)
+        pan_from_bacz = Compactor()(Genomes.load(g_path))
         pan_from_fa = (Extractor(circular=True) | Compactor())(Archive.read_fasta(fa))
         assert pan_from_fa == pan_from_bacz
 
@@ -302,7 +302,7 @@ class TestCompactorCore:
             ]
         )
         pan = Compactor()(genomes)
-        out = tmp_path / "stage2.bacz"
+        out = tmp_path / "pan.bacz"
         pan.save(out)
 
         reloaded = PanPlasmids.load(out)
@@ -328,20 +328,20 @@ class TestCompactorCore:
         with pytest.raises(ValueError, match="distinct allele dictionaries"):
             PanPlasmids.concat([pan, other])
 
-    @pytest.mark.skipif(not DATA_INCN_BACZ.is_file(), reason="Stage-1 IncN benchmark archive not present locally.")
+    @pytest.mark.skipif(not DATA_INCN_BACZ.is_file(), reason="IncN Genomes benchmark archive not present locally.")
     def test_empirical_incn_compression_and_lossless_roundtrip(self, tmp_path: Path) -> None:
-        stage1 = Genomes.load(DATA_INCN_BACZ)
-        pan = Compactor()(stage1)
-        assert len(pan) == len(stage1)
-        assert pan.total_nodes == stage1.total_nodes
-        assert pan.num_alleles < stage1.total_nodes
+        genomes = Genomes.load(DATA_INCN_BACZ)
+        pan = Compactor()(genomes)
+        assert len(pan) == len(genomes)
+        assert pan.total_nodes == genomes.total_nodes
+        assert pan.num_alleles < genomes.total_nodes
         assert len(pan.alleles.keyframes) < pan.num_alleles
 
         dec = pan.decode_active_seqs()
-        assert np.array_equal(dec.lengths, stage1.active_seqs.lengths)
-        assert np.array_equal(dec.seqs, stage1.active_seqs.seqs)
+        assert np.array_equal(dec.lengths, genomes.active_seqs.lengths)
+        assert np.array_equal(dec.seqs, genomes.active_seqs.seqs)
 
-        out = tmp_path / "incn_stage2.bacz"
+        out = tmp_path / "incn_pan.bacz"
         pan.save(out)
         assert out.stat().st_size < DATA_INCN_BACZ.stat().st_size
         assert PanPlasmids.load(out) == pan

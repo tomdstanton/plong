@@ -158,8 +158,8 @@ class TestPlongVizPlaywright:
                 srv: dict[str, Any] = fut.result(timeout=35.0)
 
             assert srv["ready_received"] is True
-            assert srv["detected_stage"] == "stage2"
-            assert page.locator(".stage-badge").text_content() == "Stage 2 · PanPlasmids"
+            assert srv["detected_kind"] == "pan"
+            assert page.locator(".kind-badge").text_content() == "Pan-Plasmid DB · PanPlasmids"
             assert page.locator("#view-tabs .view-tab").count() == 4
 
             self._wait_graph_ready(page)

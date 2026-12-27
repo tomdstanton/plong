@@ -1,9 +1,9 @@
 r"""Shared timing events, FASTA/FASTQ and `.bacz` file helpers, read ingestion, and gene-edge utilities.
 
-Provides three utilities shared across all stages of plong:
+Provides three utilities shared across plong tools:
 
-- [`StageEvent`][plong.io.StageEvent]: a small record reporting how long a pipeline step took
-  and its key counts (such as number of plasmids, open reading frames, or matched pairs).
+- [`StepEvent`][plong.io.StepEvent]: a `ContextVar`-scoped record reporting how long a compute step
+  took and its key counts (such as number of plasmids, open reading frames, or matched pairs).
 - [`Archive`][plong.io.Archive]: file discovery, [FASTA](https://en.wikipedia.org/wiki/FASTA_format)
   reading, atomic `.bacz` saving, and gene-adjacency edge helpers.
 - [`ReadIngestor`][plong.io.ReadIngestor]: single-sample [FASTQ](https://en.wikipedia.org/wiki/FASTQ_format)
@@ -20,15 +20,15 @@ where 0 is codirectional (same strand, $\to\to$ or $\leftarrow\leftarrow$), 1 is
 (tail-to-tail, $\to\leftarrow$), and 2 is divergent (head-to-head, $\leftarrow\to$).
 
 Examples:
-    Record a stage timing event and decode gene-edge orientations:
+    Record a step timing event and decode gene-edge orientations:
 
     ```python
     import numpy as np
     from baclib.seq.genome import GeneEdge, IntergenicOrientation
-    from plong.io import Archive, StageEvent
+    from plong.io import Archive, StepEvent
 
-    ev = StageEvent(stage="ingest", elapsed_s=0.0125, metrics={"n_plasmids": 4})
-    assert ev.to_dict() == {"stage": "ingest", "elapsed_s": 0.0125, "metrics": {"n_plasmids": 4}}
+    ev = StepEvent(step="ingest", elapsed_s=0.0125, metrics={"n_plasmids": 4})
+    assert ev.to_dict() == {"step": "ingest", "elapsed_s": 0.0125, "metrics": {"n_plasmids": 4}}
 
     e_co = GeneEdge(0, 1, orientation=IntergenicOrientation.CODIRECTIONAL)
     e_conv = GeneEdge(0, 1, orientation=IntergenicOrientation.CONVERGENT)
@@ -40,7 +40,9 @@ Examples:
 
 import sys
 import time
-from collections.abc import Buffer, Callable, Iterable, Iterator, Sequence
+from collections.abc import Buffer, Callable, Generator, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from io import BufferedIOBase, RawIOBase
 from pathlib import Path
@@ -92,17 +94,21 @@ class _CountingBinaryWriter:
         return self._count[0]
 
 
-class StageEvent(Struct):
-    r"""Timing and count record emitted when one pipeline step finishes.
+class StepEvent(Struct):
+    r"""`ContextVar`-scoped timing and count record emitted when one compute step finishes.
 
     Attributes:
-        stage: Short name of the completed step (for example `"ingest"`, `"genes"`, `"homology"`,
+        step: Short name of the completed step (for example `"ingest"`, `"genes"`, `"homology"`,
             `"prefilter"`, `"align"`, or `"communities"`).
         elapsed_s: Wall-clock runtime of the step in seconds.
         metrics: Mapping of summary counts and measurements collected during the step.
     """
 
-    stage: str
+    _ACTIVE: ClassVar[ContextVar[Callable[[StepEvent], None] | None]] = ContextVar(
+        "plong_active_step_listener", default=None
+    )
+
+    step: str
     elapsed_s: float
     metrics: dict[str, int | float | str] = field(default_factory=dict)
 
@@ -110,33 +116,46 @@ class StageEvent(Struct):
         r"""Convert this timing record into a plain JSON-serializable dictionary.
 
         Returns:
-            Dictionary with keys `"stage"`, `"elapsed_s"` (rounded to 6 decimal places), and
+            Dictionary with keys `"step"`, `"elapsed_s"` (rounded to 6 decimal places), and
             `"metrics"`.
         """
         return {
-            "stage": self.stage,
+            "step": self.step,
             "elapsed_s": round(self.elapsed_s, 6),
             "metrics": dict(self.metrics),
         }
 
     @classmethod
+    @contextmanager
+    def listen(cls, callback: Callable[[StepEvent], None] | None) -> Generator[None]:
+        r"""Bind `callback` as the active step-event listener within this `with` block.
+
+        Propagates automatically across nested tool calls and `|` pipe chains, restoring the
+        previous listener on exit.
+        """
+        token = cls._ACTIVE.set(callback)
+        try:
+            yield
+        finally:
+            cls._ACTIVE.reset(token)
+
+    @classmethod
     def emit(
         cls,
-        callback: Callable[[StageEvent], None] | None,
-        stage: str,
+        step: str,
         t0: float,
         metrics: dict[str, int | float | str],
     ) -> None:
-        r"""Create a [`StageEvent`][plong.io.StageEvent] timed from `t0` and pass it to `callback`.
+        r"""Emit a [`StepEvent`][plong.io.StepEvent] timed from `t0` to the active listener, if any.
 
         Args:
-            callback: Optional receiver function; does nothing when `None`.
-            stage: Short name identifying the completed step.
+            step: Short name identifying the completed step.
             t0: Start timestamp returned by `time.perf_counter()`.
             metrics: Summary counts recorded for this step.
         """
+        callback = cls._ACTIVE.get()
         if callback is not None:
-            callback(cls(stage=stage, elapsed_s=time.perf_counter() - t0, metrics=metrics))
+            callback(cls(step=step, elapsed_s=time.perf_counter() - t0, metrics=metrics))
 
 
 @final
@@ -706,7 +725,7 @@ class Archive:
 @final
 @dataclass(frozen=True, slots=True)
 class ReadIngestor:
-    r"""Single-sample read and assembly-graph ingestion for Stage-0 assembly.
+    r"""Single-sample read and assembly-graph ingestion for plasmid assembly.
 
     Supports single-end and auto-interleaved paired-end [FASTQ](https://en.wikipedia.org/wiki/FASTQ_format),
     dual-file paired R1/R2 FASTQ, standalone or hybrid `--long` reads, pre-built

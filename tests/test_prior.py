@@ -11,7 +11,7 @@ from baclib.seq.models import Seqs
 from plong.cli import App
 from plong.compact import Compactor, PanPlasmids
 from plong.extract import Extractor
-from plong.io import Archive
+from plong.io import Archive, StepEvent
 from plong.pipeline import PlongPipeline
 from plong.prior import PanPrior, PanPriors, PanPriorsTsvWriter, PriorBuilder
 from plong.tsv import PlongTsv
@@ -90,9 +90,10 @@ class TestPanPriors:
 
     def test_entropy_downweighting_multihop_inversions_and_bacz_stream(self, tmp_path: Path) -> None:
         pan, hub_aa = _PriorSynth.build_pan()
-        stages: list[str] = []
-        priors = PriorBuilder(max_hops=4)(pan, on_stage=lambda ev: stages.append(ev.stage))
-        assert stages == ["collapse", "communities", "transitions"]
+        steps: list[str] = []
+        with StepEvent.listen(lambda ev: steps.append(ev.step)):
+            priors = PriorBuilder(max_hops=4)(pan)
+        assert steps == ["collapse", "communities", "transitions"]
         assert priors.num_source_plasmids == len(pan)
         assert priors.num_families >= 6
         assert priors.num_transitions > 0 and priors.num_communities >= 2
@@ -142,11 +143,11 @@ class TestPanPriors:
         loaded = Archive.load(prior_path)
         assert isinstance(loaded, PanPriors)
 
-        # PlongPipeline.run_files target_stage="priors" accepts both PanPlasmids and PanPriors
+        # PlongPipeline.run_files target="priors" accepts both PanPlasmids and PanPriors
         pipe = PlongPipeline()
-        via_pipe = pipe.run_files(pan_path, target_stage="priors")
+        via_pipe = pipe.run_files(pan_path, target="priors")
         assert isinstance(via_pipe, PanPriors) and len(via_pipe) == len(loaded)
-        assert pipe.run_files(prior_path, target_stage="priors") == loaded
+        assert pipe.run_files(prior_path, target="priors") == loaded
 
         # TSV export supports both `families` (default) and `transitions`
         fam_tsv = tmp_path / "families.tsv"

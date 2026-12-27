@@ -1,4 +1,4 @@
-r"""Tests for `plong.tsv` writers (`PlongTsv` and stage-specific `TsvWriter` subclasses) and `plong tsv` CLI."""
+r"""Tests for `plong.tsv` writers (`PlongTsv` and archive-specific `TsvWriter` subclasses) and `plong tsv` CLI."""
 
 import gzip
 import json
@@ -30,7 +30,7 @@ from plong.tsv import (
 
 
 class _TsvFixtures:
-    """Compact synthetic plasmid cohort spanning all four stages plus search hits."""
+    """Compact synthetic plasmid cohort spanning all archive types plus search hits."""
 
     _SD: bytes = b"AAGGAGGTGATAA"
     _SPACER: bytes = b"GCTAGCTAGCATCGATCGATGCTAGCTAGCATCGATCGATGCTAGCTAGCATCGATCGAT" * 2
@@ -79,7 +79,7 @@ class TestPlongTsvWriters:
     def test_all_five_writers_and_secondary_tables(self) -> None:
         _, genomes, pan, comps, clusters, hits = _TsvFixtures.build_all()
 
-        # Stage 1: plasmids + orfs
+        # Genomes: plasmids + orfs
         s1_pl = PlasmidsTsvWriter.to_bytes(genomes).decode().splitlines()
         assert s1_pl[0] == "plasmid\tlength_bp\tgene_count\tis_circular"
         assert len(s1_pl) == 1 + len(genomes)
@@ -91,7 +91,7 @@ class TestPlongTsvWriters:
         assert len(s1_orf) == 1 + genomes.total_nodes
         assert s1_orf[1].split("\t")[5] in ("+", "-")
 
-        # Stage 2: plasmids + proteins
+        # PanPlasmids: plasmids + proteins
         s2_pl = PanPlasmidsTsvWriter.to_bytes(pan).decode().splitlines()
         assert s2_pl[0] == "plasmid\tlength_bp\tgene_count\tis_circular\tbackbone_mass\tcargo_mass"
         assert len(s2_pl) == 1 + len(pan)
@@ -103,7 +103,7 @@ class TestPlongTsvWriters:
         )
         assert len(s2_pr) == 1 + pan.num_proteins
 
-        # Stage 3: comparisons
+        # PlasmidComparisons: comparisons
         s3 = ComparisonsTsvWriter.to_bytes(comps).decode().splitlines()
         assert s3[0].startswith("query\ttarget\tquery_length_bp\t") and s3[0].endswith("\tani\tflags")
         assert len(s3) == 1 + len(comps)
@@ -111,7 +111,7 @@ class TestPlongTsvWriters:
         a1_a2 = [ln.split("\t") for ln in s3[1:] if ln.startswith("p_a1\tp_a2\t")]
         assert len(a1_a2) == 1 and "IDENTICAL_ALLELES" in a1_a2[0][-1]
 
-        # Stage 4: assignments + communities + edges
+        # PlasmidClusters: assignments + communities + edges
         s4_asg = ClustersTsvWriter.to_bytes(clusters).decode().splitlines()
         assert s4_asg[0] == (
             "plasmid\tlength_bp\tgene_count\tis_circular\tcommunity_id\tcommunity_rep\t"

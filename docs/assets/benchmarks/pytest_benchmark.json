@@ -39,9 +39,9 @@
     },
     "benchmarks": [
         {
-            "group": "stages",
+            "group": "steps",
             "name": "test_extract[russian_doll]",
-            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_extract[russian_doll]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStepBenchmarks::test_extract[russian_doll]",
             "params": {
                 "dataset_key": "russian_doll"
             },
@@ -49,7 +49,7 @@
             "extra_info": {
                 "dataset": "russian_doll",
                 "n_plasmids": 62,
-                "stage": "extract"
+                "step": "extract"
             },
             "options": {
                 "disable_gc": false,
@@ -87,9 +87,9 @@
             }
         },
         {
-            "group": "stages",
+            "group": "steps",
             "name": "test_extract[addenbrookes]",
-            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_extract[addenbrookes]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStepBenchmarks::test_extract[addenbrookes]",
             "params": {
                 "dataset_key": "addenbrookes"
             },
@@ -97,7 +97,7 @@
             "extra_info": {
                 "dataset": "addenbrookes",
                 "n_plasmids": 193,
-                "stage": "extract"
+                "step": "extract"
             },
             "options": {
                 "disable_gc": false,
@@ -135,9 +135,9 @@
             }
         },
         {
-            "group": "stages",
+            "group": "steps",
             "name": "test_compact[russian_doll]",
-            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_compact[russian_doll]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStepBenchmarks::test_compact[russian_doll]",
             "params": {
                 "dataset_key": "russian_doll"
             },
@@ -145,7 +145,7 @@
             "extra_info": {
                 "dataset": "russian_doll",
                 "n_plasmids": 62,
-                "stage": "compact"
+                "step": "compact"
             },
             "options": {
                 "disable_gc": false,
@@ -183,9 +183,9 @@
             }
         },
         {
-            "group": "stages",
+            "group": "steps",
             "name": "test_compact[addenbrookes]",
-            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_compact[addenbrookes]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStepBenchmarks::test_compact[addenbrookes]",
             "params": {
                 "dataset_key": "addenbrookes"
             },
@@ -193,7 +193,7 @@
             "extra_info": {
                 "dataset": "addenbrookes",
                 "n_plasmids": 193,
-                "stage": "compact"
+                "step": "compact"
             },
             "options": {
                 "disable_gc": false,
@@ -231,9 +231,9 @@
             }
         },
         {
-            "group": "stages",
+            "group": "steps",
             "name": "test_compare[russian_doll]",
-            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_compare[russian_doll]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStepBenchmarks::test_compare[russian_doll]",
             "params": {
                 "dataset_key": "russian_doll"
             },
@@ -241,7 +241,7 @@
             "extra_info": {
                 "dataset": "russian_doll",
                 "n_plasmids": 62,
-                "stage": "compare"
+                "step": "compare"
             },
             "options": {
                 "disable_gc": false,
@@ -281,9 +281,9 @@
             }
         },
         {
-            "group": "stages",
+            "group": "steps",
             "name": "test_compare[addenbrookes]",
-            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_compare[addenbrookes]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStepBenchmarks::test_compare[addenbrookes]",
             "params": {
                 "dataset_key": "addenbrookes"
             },
@@ -291,7 +291,7 @@
             "extra_info": {
                 "dataset": "addenbrookes",
                 "n_plasmids": 193,
-                "stage": "compare"
+                "step": "compare"
             },
             "options": {
                 "disable_gc": false,
@@ -331,9 +331,9 @@
             }
         },
         {
-            "group": "stages",
+            "group": "steps",
             "name": "test_cluster[russian_doll]",
-            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_cluster[russian_doll]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStepBenchmarks::test_cluster[russian_doll]",
             "params": {
                 "dataset_key": "russian_doll"
             },
@@ -341,7 +341,7 @@
             "extra_info": {
                 "dataset": "russian_doll",
                 "n_plasmids": 62,
-                "stage": "cluster"
+                "step": "cluster"
             },
             "options": {
                 "disable_gc": false,
@@ -391,9 +391,9 @@
             }
         },
         {
-            "group": "stages",
+            "group": "steps",
             "name": "test_cluster[addenbrookes]",
-            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_cluster[addenbrookes]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStepBenchmarks::test_cluster[addenbrookes]",
             "params": {
                 "dataset_key": "addenbrookes"
             },
@@ -401,7 +401,7 @@
             "extra_info": {
                 "dataset": "addenbrookes",
                 "n_plasmids": 193,
-                "stage": "cluster"
+                "step": "cluster"
             },
             "options": {
                 "disable_gc": false,
@@ -451,9 +451,9 @@
             }
         },
         {
-            "group": "stages",
+            "group": "steps",
             "name": "test_end_to_end[russian_doll]",
-            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_end_to_end[russian_doll]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStepBenchmarks::test_end_to_end[russian_doll]",
             "params": {
                 "dataset_key": "russian_doll"
             },
@@ -461,7 +461,7 @@
             "extra_info": {
                 "dataset": "russian_doll",
                 "n_plasmids": 62,
-                "stage": "end_to_end"
+                "step": "end_to_end"
             },
             "options": {
                 "disable_gc": false,
@@ -499,9 +499,9 @@
             }
         },
         {
-            "group": "stages",
+            "group": "steps",
             "name": "test_end_to_end[addenbrookes]",
-            "fullname": "benchmarks/test_benchmarks.py::TestStageBenchmarks::test_end_to_end[addenbrookes]",
+            "fullname": "benchmarks/test_benchmarks.py::TestStepBenchmarks::test_end_to_end[addenbrookes]",
             "params": {
                 "dataset_key": "addenbrookes"
             },
@@ -509,7 +509,7 @@
             "extra_info": {
                 "dataset": "addenbrookes",
                 "n_plasmids": 193,
-                "stage": "end_to_end"
+                "step": "end_to_end"
             },
             "options": {
                 "disable_gc": false,
@@ -557,7 +557,7 @@
             "extra_info": {
                 "dataset": "addenbrookes",
                 "n_plasmids": 25,
-                "stage": "end_to_end"
+                "step": "end_to_end"
             },
             "options": {
                 "disable_gc": false,
@@ -605,7 +605,7 @@
             "extra_info": {
                 "dataset": "addenbrookes",
                 "n_plasmids": 50,
-                "stage": "end_to_end"
+                "step": "end_to_end"
             },
             "options": {
                 "disable_gc": false,
@@ -653,7 +653,7 @@
             "extra_info": {
                 "dataset": "addenbrookes",
                 "n_plasmids": 100,
-                "stage": "end_to_end"
+                "step": "end_to_end"
             },
             "options": {
                 "disable_gc": false,
@@ -701,7 +701,7 @@
             "extra_info": {
                 "dataset": "addenbrookes",
                 "n_plasmids": 150,
-                "stage": "end_to_end"
+                "step": "end_to_end"
             },
             "options": {
                 "disable_gc": false,

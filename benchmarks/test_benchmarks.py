@@ -1,4 +1,4 @@
-"""Official pytest-benchmark suite for per-stage runtime and cohort-size scaling."""
+"""Official pytest-benchmark suite for per-step runtime and cohort-size scaling."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,12 +23,12 @@ pytestmark = pytest.mark.skipif(
 
 @dataclass(frozen=True, slots=True)
 class PreparedCohort:
-    """Precomputed upstream stage outputs so each stage benchmark isolates its own runtime."""
+    """Precomputed upstream outputs so each step benchmark isolates its own runtime."""
 
     name: str
     fastas: tuple[Path, ...]
     n_plasmids: int
-    stage1: Genomes
+    genomes: Genomes
     pan: PanPlasmids
     comparisons: PlasmidComparisons
 
@@ -43,14 +43,14 @@ def prepared_cohorts() -> dict[str, PreparedCohort]:
     cohorts: dict[str, PreparedCohort] = {}
     for key, rel_manifest in manifests:
         fastas = PlingDatasets.read_fasta_manifest(rel_manifest)
-        stage1 = Extractor()(Archive.read_fasta(fastas))
-        pan = Compactor()(stage1)
+        genomes = Extractor()(Archive.read_fasta(fastas))
+        pan = Compactor()(genomes)
         comparisons = Comparator()(pan)
         cohorts[key] = PreparedCohort(
             name=key,
             fastas=fastas,
             n_plasmids=len(fastas),
-            stage1=stage1,
+            genomes=genomes,
             pan=pan,
             comparisons=comparisons,
         )
@@ -63,14 +63,14 @@ def addenbrookes_fastas() -> tuple[Path, ...]:
     return tuple(sorted(PlingDatasets.read_fasta_manifest("fastas/addenbrookes.txt")))
 
 
-@pytest.mark.benchmark(group="stages")
-class TestStageBenchmarks:
-    """Isolated per-stage and end-to-end runtime benchmarks on russian_doll and addenbrookes."""
+@pytest.mark.benchmark(group="steps")
+class TestStepBenchmarks:
+    """Isolated per-step and end-to-end runtime benchmarks on russian_doll and addenbrookes."""
 
     @pytest.mark.parametrize("dataset_key", ["russian_doll", "addenbrookes"])
     def test_extract(self, benchmark: Any, prepared_cohorts: dict[str, PreparedCohort], dataset_key: str) -> None:
         cohort = prepared_cohorts[dataset_key]
-        benchmark.extra_info.update({"dataset": dataset_key, "n_plasmids": cohort.n_plasmids, "stage": "extract"})
+        benchmark.extra_info.update({"dataset": dataset_key, "n_plasmids": cohort.n_plasmids, "step": "extract"})
         ext = Extractor()
         res = benchmark.pedantic(
             lambda p: ext(Archive.read_fasta(p)), args=(cohort.fastas,), rounds=3, warmup_rounds=0, iterations=1
@@ -80,28 +80,28 @@ class TestStageBenchmarks:
     @pytest.mark.parametrize("dataset_key", ["russian_doll", "addenbrookes"])
     def test_compact(self, benchmark: Any, prepared_cohorts: dict[str, PreparedCohort], dataset_key: str) -> None:
         cohort = prepared_cohorts[dataset_key]
-        benchmark.extra_info.update({"dataset": dataset_key, "n_plasmids": cohort.n_plasmids, "stage": "compact"})
-        res = benchmark.pedantic(Compactor(), args=(cohort.stage1,), rounds=3, warmup_rounds=0, iterations=1)
+        benchmark.extra_info.update({"dataset": dataset_key, "n_plasmids": cohort.n_plasmids, "step": "compact"})
+        res = benchmark.pedantic(Compactor(), args=(cohort.genomes,), rounds=3, warmup_rounds=0, iterations=1)
         assert len(res) == cohort.n_plasmids
 
     @pytest.mark.parametrize("dataset_key", ["russian_doll", "addenbrookes"])
     def test_compare(self, benchmark: Any, prepared_cohorts: dict[str, PreparedCohort], dataset_key: str) -> None:
         cohort = prepared_cohorts[dataset_key]
-        benchmark.extra_info.update({"dataset": dataset_key, "n_plasmids": cohort.n_plasmids, "stage": "compare"})
+        benchmark.extra_info.update({"dataset": dataset_key, "n_plasmids": cohort.n_plasmids, "step": "compare"})
         res = benchmark.pedantic(Comparator(), args=(cohort.pan,), rounds=5, warmup_rounds=1, iterations=1)
         assert res.num_plasmids == cohort.n_plasmids
 
     @pytest.mark.parametrize("dataset_key", ["russian_doll", "addenbrookes"])
     def test_cluster(self, benchmark: Any, prepared_cohorts: dict[str, PreparedCohort], dataset_key: str) -> None:
         cohort = prepared_cohorts[dataset_key]
-        benchmark.extra_info.update({"dataset": dataset_key, "n_plasmids": cohort.n_plasmids, "stage": "cluster"})
+        benchmark.extra_info.update({"dataset": dataset_key, "n_plasmids": cohort.n_plasmids, "step": "cluster"})
         res = benchmark.pedantic(Clusterer(), args=(cohort.comparisons,), rounds=15, warmup_rounds=2, iterations=1)
         assert res.num_plasmids == cohort.n_plasmids
 
     @pytest.mark.parametrize("dataset_key", ["russian_doll", "addenbrookes"])
     def test_end_to_end(self, benchmark: Any, prepared_cohorts: dict[str, PreparedCohort], dataset_key: str) -> None:
         cohort = prepared_cohorts[dataset_key]
-        benchmark.extra_info.update({"dataset": dataset_key, "n_plasmids": cohort.n_plasmids, "stage": "end_to_end"})
+        benchmark.extra_info.update({"dataset": dataset_key, "n_plasmids": cohort.n_plasmids, "step": "end_to_end"})
         pipe = PlongPipeline()
         res = benchmark.pedantic(
             lambda p: pipe(Archive.read_fasta(p)), args=(cohort.fastas,), rounds=3, warmup_rounds=0, iterations=1
@@ -116,7 +116,7 @@ class TestScalingBenchmarks:
     @pytest.mark.parametrize("n_plasmids", [25, 50, 100, 150])
     def test_scaling_end_to_end(self, benchmark: Any, addenbrookes_fastas: tuple[Path, ...], n_plasmids: int) -> None:
         subset = addenbrookes_fastas[:n_plasmids]
-        benchmark.extra_info.update({"dataset": "addenbrookes", "n_plasmids": n_plasmids, "stage": "end_to_end"})
+        benchmark.extra_info.update({"dataset": "addenbrookes", "n_plasmids": n_plasmids, "step": "end_to_end"})
         pipe = PlongPipeline()
         res = benchmark.pedantic(
             lambda p: pipe(Archive.read_fasta(p)), args=(subset,), rounds=3, warmup_rounds=0, iterations=1

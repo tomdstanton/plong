@@ -1,6 +1,6 @@
-r"""End-to-end 4-stage plasmid classification pipeline ([`PlongPipeline`][plong.pipeline.PlongPipeline]).
+r"""End-to-end plasmid clustering pipeline and file workflow driver ([`PlongPipeline`][plong.pipeline.PlongPipeline]).
 
-[`PlongPipeline`][plong.pipeline.PlongPipeline] connects plong's four sequential stages on top of
+[`PlongPipeline`][plong.pipeline.PlongPipeline] connects plong's core classification tools on top of
 [`Pipeline`][baclib.pipeline.Pipeline]:
 
 1. [`Extractor`][plong.extract.Extractor]: [`Seqs`][baclib.seq.models.Seqs] $\to$
@@ -15,7 +15,8 @@ r"""End-to-end 4-stage plasmid classification pipeline ([`PlongPipeline`][plong.
    outbreak clones).
 
 Configured pipelines can be called directly on in-memory [`Seqs`][baclib.seq.models.Seqs], sliced
-into shorter chains via [`to_pan`][plong.pipeline.PlongPipeline.to_pan] and
+into shorter chains via [`to_pan`][plong.pipeline.PlongPipeline.to_pan],
+[`to_prior`][plong.pipeline.PlongPipeline.to_prior], and
 [`to_comparisons`][plong.pipeline.PlongPipeline.to_comparisons], saved and reloaded as `.bacz`
 files with `.save()` / `.load()`, or driven from [FASTA](https://en.wikipedia.org/wiki/FASTA_format)
 and `.bacz` paths via [`run_files`][plong.pipeline.PlongPipeline.run_files],
@@ -25,7 +26,7 @@ and `.bacz` paths via [`run_files`][plong.pipeline.PlongPipeline.run_files],
 [`assemble_files`][plong.pipeline.PlongPipeline.assemble_files].
 
 Examples:
-    Run all four stages in memory on a small synthetic plasmid cohort:
+    Run the clustering pipeline in memory on a small synthetic plasmid cohort:
 
     ```python
     from baclib.seq.gene import GeneFinder
@@ -76,26 +77,27 @@ from plong.cluster import Clusterer, PlasmidClusters
 from plong.compact import Compactor, PanPlasmids
 from plong.compare import Comparator, PlasmidComparisons
 from plong.extract import Extractor, Plasmids
-from plong.io import Archive, ReadIngestor, StageEvent, _CountingBinaryWriter
+from plong.io import Archive, ReadIngestor, StepEvent, _CountingBinaryWriter
 from plong.prior import PanPriors, PriorBuilder
 from plong.search import Searcher, SearchHits
 
 
 class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
-    r"""Configured 4-stage pipeline turning plasmid DNA sequences into nested plasmid clusters.
+    r"""Configured plasmid clustering pipeline turning DNA sequences into nested plasmid clusters.
 
     Calling `PlongPipeline()(seqs)` runs `extractor -> compactor -> comparator -> clusterer` in
     sequence. Because it subclasses [`Pipeline`][baclib.pipeline.Pipeline], every parameter can be
     serialized to and restored from a `.bacz` file with `.save(path)` and `PlongPipeline.load(path)`.
 
     Attributes:
-        extractor: Stage-1 [`Extractor`][plong.extract.Extractor] converting
-            [`Seqs`][baclib.seq.models.Seqs] into [`Genomes`][baclib.seq.genome.Genomes].
-        compactor: Stage-2 [`Compactor`][plong.compact.Compactor] building [`PanPlasmids`][plong.compact.PanPlasmids].
-        comparator: Stage-3 [`Comparator`][plong.compare.Comparator] producing
-            [`PlasmidComparisons`][plong.compare.PlasmidComparisons].
-        clusterer: Stage-4 [`Clusterer`][plong.cluster.Clusterer] producing
-            [`PlasmidClusters`][plong.cluster.PlasmidClusters].
+        extractor: [`Extractor`][plong.extract.Extractor] converting
+            [`Seqs`][baclib.seq.models.Seqs] into gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes]).
+        compactor: [`Compactor`][plong.compact.Compactor] building the pan-plasmid database
+            ([`PanPlasmids`][plong.compact.PanPlasmids]).
+        comparator: [`Comparator`][plong.compare.Comparator] producing pairwise comparisons
+            ([`PlasmidComparisons`][plong.compare.PlasmidComparisons]).
+        clusterer: [`Clusterer`][plong.cluster.Clusterer] producing three-tier plasmid clusters
+            ([`PlasmidClusters`][plong.cluster.PlasmidClusters]).
     """
 
     streamable: ClassVar[bool] = False
@@ -113,59 +115,42 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
     clusterer: Clusterer = field(default_factory=Clusterer)
 
     def to_pan(self) -> ChainPipeline[Seqs, PanPlasmids]:
-        r"""Build a 2-stage pipeline (`extractor | compactor`) returning [`PanPlasmids`][plong.compact.PanPlasmids]."""
+        r"""Build a chain (`extractor | compactor`) returning a [`PanPlasmids`][plong.compact.PanPlasmids] database."""
         return self.extractor | self.compactor
 
     def to_prior(self, prior_builder: PriorBuilder | None = None) -> ChainPipeline[Seqs, PanPriors]:
-        r"""Build a pipeline (`extractor | compactor | prior_builder`) returning [`PanPriors`][plong.prior.PanPriors]."""
+        r"""Build a chain (`extractor | compactor | prior_builder`) returning [`PanPriors`][plong.prior.PanPriors]."""
         return self.extractor | self.compactor | (PriorBuilder() if prior_builder is None else prior_builder)
 
     def to_comparisons(self) -> ChainPipeline[Seqs, PlasmidComparisons]:
-        r"""Build a 3-stage pipeline (`extractor | compactor | comparator`) returning [`PlasmidComparisons`][plong.compare.PlasmidComparisons]."""
+        r"""Build a chain (`extractor | compactor | comparator`) returning [`PlasmidComparisons`][plong.compare.PlasmidComparisons]."""
         return self.extractor | self.compactor | self.comparator
 
-    def _extract_fasta_paths(
-        self,
-        paths: Sequence[Path],
-        *,
-        on_stage: Callable[[StageEvent], None] | None = None,
-    ) -> Plasmids:
+    def _extract_fasta_paths(self, paths: Sequence[Path]) -> Plasmids:
         if self.extractor.per_file:
             seqs, f_offs, stems = Archive.read_fasta_grouped(paths)
-            return self.extractor(seqs, file_offsets=f_offs, record_names=stems, on_stage=on_stage)
+            return self.extractor(seqs, file_offsets=f_offs, record_names=stems)
         seqs = Archive.read_fasta(paths)
-        return self.extractor(seqs, on_stage=on_stage)
+        return self.extractor(seqs)
 
-    def _extract_fasta_stream(
-        self,
-        stream: PeekableReader,
-        *,
-        on_stage: Callable[[StageEvent], None] | None = None,
-    ) -> Plasmids:
+    def _extract_fasta_stream(self, stream: PeekableReader) -> Plasmids:
         with stream:
             seqs = Archive.read_fasta_stream(stream, label="stdin")
         if self.extractor.per_file:
             f_offs = np.array([0, len(seqs)], dtype=np.uint32)
             stems = np.array([b"stdin"], dtype="|S5")
-            return self.extractor(seqs, file_offsets=f_offs, record_names=stems, on_stage=on_stage)
-        return self.extractor(seqs, on_stage=on_stage)
+            return self.extractor(seqs, file_offsets=f_offs, record_names=stems)
+        return self.extractor(seqs)
 
-    def _coerce_stage1_obj(
-        self,
-        obj: Any,
-        label: str,
-        *,
-        allow_genomes: bool,
-        on_stage: Callable[[StageEvent], None] | None = None,
-    ) -> Plasmids:
+    def _coerce_genomes_obj(self, obj: Any, label: str, *, allow_genomes: bool) -> Plasmids:
         if isinstance(obj, Genomes):
             if not allow_genomes:
-                raise ValueError(f"Expected sequence or assembly input at {label}, got Stage-1 Genomes.")
+                raise ValueError(f"Expected sequence or assembly input at {label}, got Genomes.")
             return obj
         if isinstance(obj, Assemblies):
-            return self.extractor.from_assemblies(obj, on_stage=on_stage)
+            return self.extractor.from_assemblies(obj)
         if isinstance(obj, Seqs):
-            return self.extractor(obj, on_stage=on_stage)
+            return self.extractor(obj)
         raise TypeError(f"Expected Seqs, Assemblies, or Genomes `.bacz` at {label}, got {type(obj).__name__}.")
 
     def _load_genomes(
@@ -173,7 +158,6 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         inputs: Sequence[Path],
         *,
         allow_bacz: bool,
-        on_stage: Callable[[StageEvent], None] | None = None,
         stdin_item: PeekableReader | None = None,
     ) -> Plasmids:
         batches: list[Plasmids] = []
@@ -183,37 +167,37 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
                 stream = Archive.open_stdin() if stdin_item is None else stdin_item
                 stdin_item = None
                 if fasta_paths:
-                    batches.append(self._extract_fasta_paths(fasta_paths, on_stage=on_stage))
+                    batches.append(self._extract_fasta_paths(fasta_paths))
                     fasta_paths.clear()
                 peek = stream.peek(2048)
                 if BaczReader.sniff(peek):
                     obj = Archive.load(stream)
-                    batches.append(self._coerce_stage1_obj(obj, "stdin", allow_genomes=allow_bacz, on_stage=on_stage))
+                    batches.append(self._coerce_genomes_obj(obj, "stdin", allow_genomes=allow_bacz))
                 elif BioIO.sniff_bytes(peek) is BioFormat.GFA:
                     with stream:
                         asm = BioIO.read_assemblies(stream, fmt=BioFormat.GFA)
-                    batches.append(self.extractor.from_assemblies(asm, on_stage=on_stage))
+                    batches.append(self.extractor.from_assemblies(asm))
                 else:
-                    batches.append(self._extract_fasta_stream(stream, on_stage=on_stage))
+                    batches.append(self._extract_fasta_stream(stream))
                 continue
             if not p.exists():
                 raise FileNotFoundError(f"Input path does not exist: {p}")
             if p.is_file() and Archive.is_bacz(p):
                 if fasta_paths:
-                    batches.append(self._extract_fasta_paths(fasta_paths, on_stage=on_stage))
+                    batches.append(self._extract_fasta_paths(fasta_paths))
                     fasta_paths.clear()
                 obj = Archive.load(p)
-                batches.append(self._coerce_stage1_obj(obj, str(p), allow_genomes=allow_bacz, on_stage=on_stage))
+                batches.append(self._coerce_genomes_obj(obj, str(p), allow_genomes=allow_bacz))
             elif p.is_file() and Archive.is_gfa_path(p):
                 if fasta_paths:
-                    batches.append(self._extract_fasta_paths(fasta_paths, on_stage=on_stage))
+                    batches.append(self._extract_fasta_paths(fasta_paths))
                     fasta_paths.clear()
                 asm = BioIO.read_assemblies(p, fmt=BioFormat.GFA)
-                batches.append(self.extractor.from_assemblies(asm, on_stage=on_stage))
+                batches.append(self.extractor.from_assemblies(asm))
             else:
                 fasta_paths.append(p)
         if fasta_paths:
-            batches.append(self._extract_fasta_paths(fasta_paths, on_stage=on_stage))
+            batches.append(self._extract_fasta_paths(fasta_paths))
         if not batches:
             return Genomes.empty()
         return batches[0] if len(batches) == 1 else Genomes.concat(batches)
@@ -223,10 +207,9 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         self,
         inputs: str | Path | Sequence[str | Path],
         *,
-        target_stage: Literal["genomes"],
+        target: Literal["genomes"],
         base: PanPlasmids | str | Path | None = None,
         queries: Sequence[int | str | bytes] | None = None,
-        on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> Plasmids: ...
 
@@ -235,10 +218,9 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         self,
         inputs: str | Path | Sequence[str | Path],
         *,
-        target_stage: Literal["pan"],
+        target: Literal["pan"],
         base: PanPlasmids | str | Path | None = None,
         queries: Sequence[int | str | bytes] | None = None,
-        on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> PanPlasmids: ...
 
@@ -247,11 +229,10 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         self,
         inputs: str | Path | Sequence[str | Path],
         *,
-        target_stage: Literal["priors"],
+        target: Literal["priors"],
         base: PanPlasmids | str | Path | None = None,
         queries: Sequence[int | str | bytes] | None = None,
         prior_builder: PriorBuilder | None = None,
-        on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> PanPriors: ...
 
@@ -260,10 +241,9 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         self,
         inputs: str | Path | Sequence[str | Path],
         *,
-        target_stage: Literal["comparisons"],
+        target: Literal["comparisons"],
         base: PanPlasmids | str | Path | None = None,
         queries: Sequence[int | str | bytes] | None = None,
-        on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> PlasmidComparisons: ...
 
@@ -272,10 +252,9 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         self,
         inputs: str | Path | Sequence[str | Path],
         *,
-        target_stage: Literal["clusters"] = "clusters",
+        target: Literal["clusters"] = "clusters",
         base: PanPlasmids | str | Path | None = None,
         queries: Sequence[int | str | bytes] | None = None,
-        on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> PlasmidClusters: ...
 
@@ -283,46 +262,47 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         self,
         inputs: str | Path | Sequence[str | Path],
         *,
-        target_stage: Literal["genomes", "pan", "priors", "comparisons", "clusters"] = "clusters",
+        target: Literal["genomes", "pan", "priors", "comparisons", "clusters"] = "clusters",
         base: PanPlasmids | str | Path | None = None,
         queries: Sequence[int | str | bytes] | None = None,
         prior_builder: PriorBuilder | None = None,
-        on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> Plasmids | PanPlasmids | PanPriors | PlasmidComparisons | PlasmidClusters:
-        r"""Run from FASTA files, GFA graphs, or any earlier `.bacz` archive through `target_stage`.
+        r"""Run from FASTA files, GFA graphs, or any upstream `.bacz` archive through `target`.
 
-        Automatically detects whether a single input `.bacz` archive already holds Stage-1
-        [`Genomes`][baclib.seq.genome.Genomes], Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids],
-        or Stage-3 [`PlasmidComparisons`][plong.compare.PlasmidComparisons] and executes only the
-        remaining stages needed to reach `target_stage`.
+        Automatically detects whether a single input `.bacz` archive already holds gene-order graphs
+        ([`Genomes`][baclib.seq.genome.Genomes]), a pan-plasmid database
+        ([`PanPlasmids`][plong.compact.PanPlasmids]), a pan-gene synteny prior
+        ([`PanPriors`][plong.prior.PanPriors]), or pairwise comparisons
+        ([`PlasmidComparisons`][plong.compare.PlasmidComparisons]) and executes only the remaining
+        steps needed to reach `target`.
 
         Args:
-            inputs: FASTA files, GFA graphs, directories, `-` (stdin), or earlier-stage `.bacz` paths.
-            target_stage: Stage to stop at.
-            base: Optional existing Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] instance or
-                `.bacz` path to extend incrementally during Stage-2 compaction.
-            queries: Optional subset of plasmid indices or names restricting Stage-3 comparisons.
-            prior_builder: Optional [`PriorBuilder`][plong.prior.PriorBuilder] used when `target_stage="priors"`.
-            on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records.
+            inputs: FASTA files, GFA graphs, directories, `-` (stdin), or upstream `.bacz` paths.
+            target: Output container to compute (`"genomes"`, `"pan"`, `"priors"`, `"comparisons"`,
+                or `"clusters"`).
+            base: Optional existing [`PanPlasmids`][plong.compact.PanPlasmids] database or `.bacz`
+                path to extend incrementally during compaction.
+            queries: Optional subset of plasmid indices or names restricting pairwise comparisons.
+            prior_builder: Optional [`PriorBuilder`][plong.prior.PriorBuilder] used when `target="priors"`.
             on_progress: Optional callback receiving human-readable progress messages.
 
         Returns:
-            Result batch for `target_stage`.
+            Result batch for `target`.
 
         Raises:
             ValueError: If `inputs` is empty.
             FileNotFoundError: If an input or `base` path does not exist.
-            TypeError: If an input `.bacz` archive is already downstream of `target_stage` or holds
-                an unsupported container type.
+            TypeError: If an input `.bacz` archive is already downstream of `target` or holds an
+                unsupported container type.
         """
         raw_items: list[Path] = [Path(inputs)] if isinstance(inputs, (str, Path)) else [Path(p) for p in inputs]
         if not raw_items:
             raise ValueError("No input paths provided.")
         Archive.validate_single_stdin(raw_items, base)
 
-        if target_stage == "genomes":
-            return self._load_genomes(raw_items, allow_bacz=True, on_stage=on_stage)
+        if target == "genomes":
+            return self._load_genomes(raw_items, allow_bacz=True)
 
         base_pan: PanPlasmids | None = None
         if base is not None:
@@ -331,7 +311,7 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
             else:
                 loaded_base = Archive.load(base)
                 if not isinstance(loaded_base, PanPlasmids):
-                    raise TypeError(f"Expected Stage-2 PanPlasmids at {base}, got {type(loaded_base).__name__}.")
+                    raise TypeError(f"Expected PanPlasmids database at {base}, got {type(loaded_base).__name__}.")
                 base_pan = loaded_base
 
         single_obj: Any = None
@@ -349,49 +329,47 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
 
         if single_obj is not None:
             if isinstance(single_obj, PanPriors):
-                if target_stage != "priors":
-                    raise TypeError(f"Archive {single_label} contains PanPriors; cannot produce {target_stage!r}.")
+                if target != "priors":
+                    raise TypeError(f"Archive {single_label} contains PanPriors; cannot produce {target!r}.")
                 return single_obj
             if isinstance(single_obj, PlasmidComparisons):
-                if target_stage != "clusters":
-                    raise TypeError(
-                        f"Archive {single_label} contains Stage-3 PlasmidComparisons; cannot produce {target_stage!r}."
-                    )
-                return self.clusterer(single_obj, on_stage=on_stage)
+                if target != "clusters":
+                    raise TypeError(f"Archive {single_label} contains PlasmidComparisons; cannot produce {target!r}.")
+                return self.clusterer(single_obj)
             if isinstance(single_obj, PanPlasmids):
-                if target_stage == "pan":
+                if target == "pan":
                     if base_pan is not None:
-                        raise TypeError("Cannot pass a Stage-2 PanPlasmids input together with --base.")
+                        raise TypeError("Cannot pass a PanPlasmids input together with --base.")
                     return single_obj
-                if target_stage == "priors":
-                    return (PriorBuilder() if prior_builder is None else prior_builder)(single_obj, on_stage=on_stage)
-                cmp_res = self.comparator(single_obj, queries=queries, on_stage=on_stage)
-                if target_stage == "comparisons":
+                if target == "priors":
+                    return (PriorBuilder() if prior_builder is None else prior_builder)(single_obj)
+                cmp_res = self.comparator(single_obj, queries=queries)
+                if target == "comparisons":
                     return cmp_res
-                return self.clusterer(cmp_res, on_stage=on_stage)
+                return self.clusterer(cmp_res)
             if isinstance(single_obj, Genomes):
                 genomes = single_obj
             elif isinstance(single_obj, Assemblies):
-                genomes = self.extractor.from_assemblies(single_obj, on_stage=on_stage)
+                genomes = self.extractor.from_assemblies(single_obj)
             elif isinstance(single_obj, Seqs):
-                genomes = self.extractor(single_obj, on_stage=on_stage)
+                genomes = self.extractor(single_obj)
             else:
                 raise TypeError(
                     f"Unsupported .bacz archive {single_label} containing {type(single_obj).__name__}; "
                     "expected Seqs, Assemblies, Genomes, PanPlasmids, PanPriors, or PlasmidComparisons."
                 )
         else:
-            genomes = self._load_genomes(raw_items, allow_bacz=True, on_stage=on_stage, stdin_item=stdin_item)
+            genomes = self._load_genomes(raw_items, allow_bacz=True, stdin_item=stdin_item)
 
-        pan = self.compactor(genomes, base_pan, on_stage=on_stage, on_progress=on_progress)
-        if target_stage == "pan":
+        pan = self.compactor(genomes, base_pan, on_progress=on_progress)
+        if target == "pan":
             return pan
-        if target_stage == "priors":
-            return (PriorBuilder() if prior_builder is None else prior_builder)(pan, on_stage=on_stage)
-        cmp_res = self.comparator(pan, queries=queries, on_stage=on_stage)
-        if target_stage == "comparisons":
+        if target == "priors":
+            return (PriorBuilder() if prior_builder is None else prior_builder)(pan)
+        cmp_res = self.comparator(pan, queries=queries)
+        if target == "comparisons":
             return cmp_res
-        return self.clusterer(cmp_res, on_stage=on_stage)
+        return self.clusterer(cmp_res)
 
     def stream_extract_files(
         self,
@@ -400,14 +378,14 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         *,
         batch_size: int = 4096,
     ) -> dict[str, int]:
-        r"""Stream FASTA chunks through `self.extractor` into an atomic Stage-1 `.bacz` archive.
+        r"""Stream FASTA chunks through `self.extractor` into an atomic `Genomes` `.bacz` archive.
 
         Requires `self.extractor.gene_finder.meta=True` and `self.extractor.per_file=False` so each
         chunk can be processed independently in constant memory.
 
         Args:
             inputs: FASTA files, directories, or `-` (stdin).
-            output: Destination Stage-1 `.bacz` path.
+            output: Destination `Genomes` `.bacz` path.
             batch_size: Maximum FASTA records per streamed chunk.
 
         Returns:
@@ -488,29 +466,27 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         in_place: bool = False,
         on_duplicate: Literal["error", "skip", "keep"] = "skip",
         batch_size: int = 0,
-        on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        r"""Search query FASTA or Stage-1 `.bacz` files against a Stage-2 `.bacz` database.
+        r"""Search query FASTA, `Assemblies`, or `Genomes` `.bacz` files against a `PanPlasmids` database.
 
         Writes [`SearchHits`][plong.search.SearchHits] atomically to `output`, and optionally dumps
-        matched query sequences to a Stage-1 `.bacz` file or appends matched novel plasmids into a
-        Stage-2 database. When `batch_size > 0`, streams chunks directly to `output` in bounded RAM.
+        matched query sequences to a `Genomes` `.bacz` file or appends matched novel plasmids into a
+        `PanPlasmids` database. When `batch_size > 0`, streams chunks directly to `output` in bounded RAM.
 
         Args:
-            database: Path to a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] `.bacz` database.
+            database: Path to a [`PanPlasmids`][plong.compact.PanPlasmids] `.bacz` pan-plasmid database.
             inputs: Query FASTA files, directories, `-` (stdin), or `.bacz` archives.
             output: Destination [`SearchHits`][plong.search.SearchHits] `.bacz` path.
             searcher: Configured [`Searcher`][plong.search.Searcher] instance.
-            dump_queries: Optional Stage-1 `.bacz` path to write plasmid-matched queries.
+            dump_queries: Optional `Genomes` `.bacz` path to write plasmid-matched queries.
             dump_all_queries: When `True` and `dump_queries` is set, write all queries including
                 unmatched contigs.
-            append_db: Optional path to write an updated Stage-2 `.bacz` database containing newly
+            append_db: Optional path to write an updated `PanPlasmids` `.bacz` database containing newly
                 matched plasmids.
-            in_place: When `True`, atomically replace `database` with the updated Stage-2 archive.
+            in_place: When `True`, atomically replace `database` with the updated `PanPlasmids` archive.
             on_duplicate: Duplicate plasmid-name policy when appending matched queries.
             batch_size: Stream chunks of this size when positive (0 runs full-batch in memory).
-            on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records.
             on_progress: Optional callback receiving progress strings.
 
         Returns:
@@ -521,7 +497,7 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         Raises:
             ValueError: If `batch_size < 0`, incompatible streaming flags are combined, or both
                 `in_place` and a distinct `append_db` are specified.
-            TypeError: If `database` does not contain a Stage-2 `PanPlasmids` archive.
+            TypeError: If `database` does not contain a `PanPlasmids` archive.
             FileNotFoundError: If `database` or any input path does not exist.
         """
         if batch_size < 0:
@@ -544,7 +520,7 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         db_obj = Archive.load(db_path)
         if not isinstance(db_obj, PanPlasmids):
             raise TypeError(
-                f"plong search requires a Stage-2 PanPlasmids .bacz database; {db_path} contains {type(db_obj).__name__}."
+                f"plong search requires a PanPlasmids .bacz database; {db_path} contains {type(db_obj).__name__}."
             )
 
         if batch_size > 0:
@@ -605,7 +581,7 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
                                 )
 
                 if on_progress is not None:
-                    on_progress(f"search · streaming Stage-1 .bacz queries -> {output}...")
+                    on_progress(f"search · streaming Genomes .bacz queries -> {output}...")
                 size_bytes = Archive.stream_to_atomic(
                     bound, _iter_genomes(), output, batch_size=batch_size, on_chunk=_acc_hits
                 )
@@ -645,8 +621,8 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
                 "updated_database": None,
             }
 
-        query_genomes = self.run_files(raw_inputs, target_stage="genomes", on_stage=on_stage)
-        hits = searcher(query_genomes, db_obj, on_stage=on_stage, on_progress=on_progress)
+        query_genomes = self.run_files(raw_inputs, target="genomes")
+        hits = searcher(query_genomes, db_obj, on_progress=on_progress)
         pl_idx = hits.plasmid_query_indices
         if dump_queries is not None:
             to_dump = query_genomes if dump_all_queries else query_genomes[pl_idx]
@@ -664,7 +640,7 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
                 prior_purity=searcher.prior_purity,
                 on_duplicate=on_duplicate,
             )
-            updated_pan = compactor(matched, db_obj, on_stage=on_stage, on_progress=on_progress)
+            updated_pan = compactor(matched, db_obj, on_progress=on_progress)
             n_appended = len(updated_pan) - len(db_obj)
             same_db = not db_is_stdin and not Archive.is_stdout(target_db) and target_db.resolve() == db_path.resolve()
             if n_appended > 0 or not same_db:
@@ -802,7 +778,6 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         chunk_size: int = 1_000,
         limit: int | None = None,
         client: PlsdbClient | None = None,
-        on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         r"""Query [PLSDB](https://ccb-microbe.cs.uni-saarland.de/plsdb2025/) 2025 via [`PlsdbClient`][baclib.client.plsdb.PlsdbClient] and stream filtered plasmid [`Seqs`][baclib.seq.models.Seqs] to `.bacz` or FASTA.
@@ -818,7 +793,6 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
             chunk_size: Number of accessions requested per PLSDB FASTA job.
             limit: Optional cap on the number of accessions fetched after exclusion.
             client: Optional pre-configured [`PlsdbClient`][baclib.client.plsdb.PlsdbClient].
-            on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records.
             on_progress: Optional callback receiving progress strings.
 
         Returns:
@@ -859,8 +833,7 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
                 matched_accs = filtered_accs
             if limit is not None:
                 matched_accs = matched_accs[: int(limit)]
-            StageEvent.emit(
-                on_stage,
+            StepEvent.emit(
                 "filter",
                 t0,
                 {"n_matched": n_matched, "n_excluded": n_excluded, "n_to_fetch": len(matched_accs)},
@@ -917,8 +890,7 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
                         writer.write(batch)
                 size_bytes = writer.bytes_written
 
-            StageEvent.emit(
-                on_stage,
+            StepEvent.emit(
                 "fetch",
                 t1,
                 {"n_fetched": n_fetched, "n_kept": n_kept, "total_bp": total_bp, "size_bytes": size_bytes},
@@ -950,7 +922,6 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
         long_reads: str | Path | None = None,
         sample: bytes | str | None = None,
         interleaved: ReadIngestor.InterleavedMode = "auto",
-        on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         r"""Ingest single-sample reads or a [GFA](https://gfa-spec.github.io/GFA-spec/) graph, assemble plasmids guided by `database`, and save [`Assemblies`][baclib.seq.assembly.Assemblies] `.bacz`."""
@@ -981,8 +952,7 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
             max_long_bp=int(asm_tool.max_long_bp),
         )
         base_graph, reads = ingestor.ingest_sample(items, long_reads=long_reads)
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "ingest",
             t_ing,
             {
@@ -995,7 +965,7 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
 
         if on_progress is not None:
             on_progress("assemble · assembling and resolving plasmids...")
-        asm = asm_tool(reads, eff_db, base_graph=base_graph, sample=sample_b, on_stage=on_stage)
+        asm = asm_tool(reads, eff_db, base_graph=base_graph, sample=sample_b)
 
         if on_progress is not None:
             on_progress(f"saving · writing {output}...")

@@ -24,7 +24,7 @@ class TestDocsBenchmarks:
         expected = (
             "pytest_benchmark.json",
             "summary.json",
-            "stage_summary.csv",
+            "step_summary.csv",
             "addenbrookes_accuracy.csv",
             "addenbrookes_core_genes.csv",
             "psd_pairs.csv",
@@ -36,25 +36,25 @@ class TestDocsBenchmarks:
 
         bench = json.loads((ASSETS_DIR / "pytest_benchmark.json").read_text(encoding="utf-8"))
         entries = bench.get("benchmarks", [])
-        stages = [e for e in entries if e.get("group") == "stages"]
+        steps = [e for e in entries if e.get("group") == "steps"]
         scaling = [e for e in entries if e.get("group") == "scaling"]
-        assert len(stages) == 10
+        assert len(steps) == 10
         assert len(scaling) == 4
 
     def test_chart_builders_render_cards_and_metadata(self) -> None:
         charts = importlib.import_module("benchmarks.charts").BenchmarkCharts
 
-        stage_html = charts.stage_runtime_html(include_bundle=True)
+        step_html = charts.step_runtime_html(include_bundle=True)
         scaling_html = charts.scaling_html()
         sj_html = charts.split_join_html()
         quality_html = charts.quality_html()
 
-        assert 'data-plong-xy-runtime="1"' in stage_html
-        assert 'id="plong-chart-stages"' in stage_html
+        assert 'data-plong-xy-runtime="1"' in step_html
+        assert 'id="plong-chart-steps"' in step_html
         assert 'id="plong-chart-scaling"' in scaling_html
         assert 'id="plong-chart-split-join"' in sj_html
         assert 'id="plong-chart-quality"' in quality_html
-        for card in (stage_html, scaling_html, sj_html, quality_html):
+        for card in (step_html, scaling_html, sj_html, quality_html):
             assert "data-xy-spec=" in card
             assert "data-xy-blob=" in card
             assert 'class="plong-xy-chart"' in card

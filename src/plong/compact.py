@@ -1,8 +1,8 @@
-r"""Stage-2 plasmid compaction, protein homology, codon delta compression, and neighbor conservation.
+r"""Pan-plasmid database compaction, protein homology, codon delta compression, and neighbor conservation.
 
-Compiles Stage-1 gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes]) into a Stage-2
-[`PanPlasmids`][plong.compact.PanPlasmids] database using [`Compactor`][plong.compact.Compactor].
-Rather than collapsing genes into hard orthogroup clusters up front, Stage 2 keeps every plasmid's
+Compiles gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes]) into a pan-plasmid database
+([`PanPlasmids`][plong.compact.PanPlasmids]) using [`Compactor`][plong.compact.Compactor].
+Rather than collapsing genes into hard orthogroup clusters up front, `PanPlasmids` keeps every plasmid's
 exact circular or linear gene order while storing deduplicated coding DNA alleles
 ([`CodonDeltas`][baclib.seq.codons.CodonDeltas]), deduplicated proteins, a sparse
 [BLOSUM62](https://en.wikipedia.org/wiki/BLOSUM) similarity matrix $H$, and per-protein
@@ -68,7 +68,7 @@ from baclib.struct import Column
 from baclib.types import Types
 
 from plong.extract import Plasmids
-from plong.io import Archive, StageEvent
+from plong.io import Archive, StepEvent
 
 
 class PanPlasmid[B: PanPlasmids = Any](Graph[B]):
@@ -112,7 +112,7 @@ class PanPlasmid[B: PanPlasmids = Any](Graph[B]):
 
 
 class PanPlasmids[T: PanPlasmid = PanPlasmid](Graphs[T], KeyedBase):
-    r"""Stage-2 plasmid database storing gene-order graphs, compressed alleles, and protein homology.
+    r"""Pan-plasmid database storing gene-order graphs, compressed alleles, and protein homology.
 
     Each record represents one plasmid's circular or linear gene-order graph, while shared arrays
     hold deduplicated coding alleles ([`CodonDeltas`][baclib.seq.codons.CodonDeltas]), unique
@@ -401,7 +401,7 @@ class PanPlasmids[T: PanPlasmid = PanPlasmid](Graphs[T], KeyedBase):
 
 
 class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
-    r"""Stage-2 tool that compiles Stage-1 [`Genomes`][baclib.seq.genome.Genomes] into [`PanPlasmids`][plong.compact.PanPlasmids].
+    r"""Tool that compiles gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes]) into a [`PanPlasmids`][plong.compact.PanPlasmids] database.
 
     Deduplicates coding DNA and translated proteins, builds or extends the sparse
     [BLOSUM62](https://en.wikipedia.org/wiki/BLOSUM) protein homology matrix $H$ via
@@ -895,27 +895,24 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
         plasmids: Plasmids,
         base: PanPlasmids | None = None,
         *,
-        on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> PanPlasmids:
-        r"""Compile Stage-1 [`Genomes`][baclib.seq.genome.Genomes] into a new or incrementally extended [`PanPlasmids`][plong.compact.PanPlasmids].
+        r"""Compile gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes]) into a new or incrementally extended [`PanPlasmids`][plong.compact.PanPlasmids] database.
 
         Args:
-            plasmids: Incoming Stage-1 [`Genomes`][baclib.seq.genome.Genomes] batch.
-            base: Optional existing Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database to extend.
-            on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records after
-                each internal step.
-            on_progress: Optional callback receiving progress strings across stages and homology tiles.
+            plasmids: Incoming [`Genomes`][baclib.seq.genome.Genomes] batch.
+            base: Optional existing [`PanPlasmids`][plong.compact.PanPlasmids] database to extend.
+            on_progress: Optional callback receiving progress strings across steps and homology tiles.
 
         Returns:
-            Compacted [`PanPlasmids`][plong.compact.PanPlasmids] batch.
+            Compacted [`PanPlasmids`][plong.compact.PanPlasmids] database.
 
         Raises:
             TypeError: If `plasmids` is not `Genomes` or `base` is neither `PanPlasmids` nor `None`.
             ValueError: If duplicate plasmid names are encountered under `on_duplicate="error"`.
         """
         if not isinstance(plasmids, Genomes):
-            raise TypeError(f"Compactor expects a Stage-1 Genomes batch, got {type(plasmids).__name__}.")
+            raise TypeError(f"Compactor expects a Genomes batch, got {type(plasmids).__name__}.")
         if base is not None and not isinstance(base, PanPlasmids):
             raise TypeError(f"Compactor base must be PanPlasmids or None, got {type(base).__name__}.")
         t0 = time.perf_counter()
@@ -923,8 +920,7 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
             on_progress("ingest · checking incoming plasmids...")
         base_pan, n_before = base, len(plasmids)
         plasmids = self._reconcile_duplicates(plasmids, base_pan)
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "ingest",
             t0,
             {
@@ -977,8 +973,7 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
             u_new = 0
 
         in_protein_ids = merged_ap_ids[in_allele_ids]
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "deduplicate",
             t0,
             {"n_alleles": a_total, "n_new_alleles": a_new, "n_proteins": u_total, "n_new_proteins": u_new},
@@ -1000,8 +995,7 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
                 )
                 n_cand, n_fast, n_dp = n_cand + c_cand, n_fast + c_fast, n_dp + c_dp
                 merged_h = CSRMatrix.bmat([[base_pan.homology, h_cross.T], [h_cross, h_new]])
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "homology",
             t0,
             {
@@ -1029,9 +1023,7 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
                 merged_alleles = base_pan.alleles.append(
                     unique_dna[a_old:], keyframe_hints=hints, min_aa_identity=self.keyframe_similarity
                 )
-        StageEvent.emit(
-            on_stage, "codons", t0, {"n_alleles": len(merged_alleles), "n_keyframes": len(merged_alleles.keyframes)}
-        )
+        StepEvent.emit("codons", t0, {"n_alleles": len(merged_alleles), "n_keyframes": len(merged_alleles.keyframes)})
 
         t0 = time.perf_counter()
         if on_progress is not None:
@@ -1059,8 +1051,7 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
         result = combined.replace(
             protein_conservation=cons, protein_plasmid_counts=p_counts, protein_copy_counts=c_counts
         )
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "conservation",
             t0,
             {

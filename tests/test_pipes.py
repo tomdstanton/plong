@@ -73,7 +73,7 @@ class _PipeFixture:
 
 
 class TestPlongPipes:
-    def test_five_stage_pipe_matches_file_pipeline_implicit_and_explicit(
+    def test_end_to_end_pipe_matches_file_pipeline_implicit_and_explicit(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fa = tmp_path / "plasmids.fna"
@@ -95,7 +95,7 @@ class TestPlongPipes:
         App.main(["tsv", str(s4), "-o", str(ref_tsv)])
         expected_tsv = ref_tsv.read_bytes()
 
-        # 1. Implicit 5-stage pipe chain (zero `-` or `-o -` flags)
+        # 1. Implicit 5-command pipe chain (zero `-` or `-o -` flags)
         b1 = _PipeFixture.run_piped(monkeypatch, ["extract", "-t", "circular"], fa_bytes)
         b2 = _PipeFixture.run_piped(monkeypatch, ["compact"], b1)
         b3 = _PipeFixture.run_piped(monkeypatch, ["compare"], b2)
@@ -113,7 +113,7 @@ class TestPlongPipes:
         auto_tsv = _PipeFixture.run_piped(monkeypatch, ["tsv"], auto_b4)
         assert auto_tsv == expected_tsv
 
-    def test_real_subprocess_five_stage_unix_pipe(self, tmp_path: Path) -> None:
+    def test_real_subprocess_end_to_end_unix_pipe(self, tmp_path: Path) -> None:
         fa = tmp_path / "plasmids.fna"
         fa.write_bytes(_PipeFixture.sample_fasta_bytes())
         ref_b4 = tmp_path / "ref.bacz"
@@ -146,7 +146,7 @@ class TestPlongPipes:
         fa_path = tmp_path / "queries.fna"
         fa_path.write_bytes(fa_bytes)
 
-        # Build Stage-2 database on disk and verify uncompressed .bacz stdin round-trip
+        # Build pan-plasmid database on disk and verify uncompressed .bacz stdin round-trip
         pan_path = tmp_path / "pan.bacz"
         App.main(["compact", str(fa_path), "-t", "circular", "-o", str(pan_path)])
         pan_obj = PanPlasmids.load(pan_path)
@@ -193,7 +193,7 @@ class TestPlongPipes:
         db_pipe_tsv = _PipeFixture.run_piped(monkeypatch, ["tsv", "-c", "query,target"], db_pipe_hits)
         assert len(db_pipe_tsv.decode().splitlines()) >= 3
 
-        # Pipe Stage-2 .bacz into `plong viz --no-open`
+        # Pipe pan-plasmid .bacz into `plong viz --no-open`
         html_out = tmp_path / "stdin_viz.html"
         pq_dir = tmp_path / "stdin_pq"
         _PipeFixture.run_piped(

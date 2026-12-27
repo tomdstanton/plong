@@ -12,7 +12,7 @@ from baclib.seq.models import Seqs
 from plong.assemble import PlasmidAssembler
 from plong.compact import Compactor, PanPlasmids
 from plong.extract import Extractor
-from plong.io import Archive
+from plong.io import Archive, StepEvent
 from plong.pipeline import PlongPipeline
 from plong.prior import PanPriors, PriorBuilder
 from plong.search import Searcher
@@ -59,21 +59,21 @@ class TestSgh10Assembly:
 
         # 1) Hybrid assembly (interleaved MiSeq + legacy R9.4 Nanopore -> auto bridge guided by PanPriors)
         out_hyb = tmp_path / "sgh10_hybrid.bacz"
-        stages: list[str] = []
-        res = PlongPipeline.assemble_files(
-            prior_path,
-            [SHORT_READS],
-            out_hyb,
-            assembler=PlasmidAssembler(
-                hybrid_mode="auto",
-                max_short_bp=300_000_000,
-                max_long_bp=200_000_000,
-            ),
-            long_reads=LONG_READS,
-            sample="SGH10",
-            on_stage=lambda ev: stages.append(ev.stage),
-        )
-        assert "cdbg" in stages and "bridge" in stages
+        steps: list[str] = []
+        with StepEvent.listen(lambda ev: steps.append(ev.step)):
+            res = PlongPipeline.assemble_files(
+                prior_path,
+                [SHORT_READS],
+                out_hyb,
+                assembler=PlasmidAssembler(
+                    hybrid_mode="auto",
+                    max_short_bp=300_000_000,
+                    max_long_bp=200_000_000,
+                ),
+                long_reads=LONG_READS,
+                sample="SGH10",
+            )
+        assert "cdbg" in steps and "bridge" in steps
         asm = Archive.load(out_hyb)
         assert isinstance(asm, Assemblies) and res["n_plasmids"] >= 1
 
@@ -93,7 +93,7 @@ class TestSgh10Assembly:
         assert 0.47 <= gc_val <= 0.53, f"Unexpected SGH10_p1 GC={gc_val}"
         assert top_cols[8] == "true", f"Expected SGH10_p1 circularity, got {top_cols}"
 
-        # Downstream search against Stage-2 database
+        # Downstream search against pan-plasmid database
         hits_path = tmp_path / "sgh10_hits.bacz"
         s_res = PlongPipeline(extractor=Extractor(gene_finder=GeneFinder(meta=True))).search_files(
             pan_path, [out_hyb], hits_path, searcher=Searcher()

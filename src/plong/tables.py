@@ -1,6 +1,6 @@
 r"""Flat node and link graph tables for [Apache Arrow](https://arrow.apache.org/) export and visualization ([`GraphTables`][plong.tables.GraphTables]).
 
-Converts any plong stage archive ([`Assemblies`][baclib.seq.assembly.Assemblies],
+Converts any plong `.bacz` container ([`Assemblies`][baclib.seq.assembly.Assemblies],
 [`Genomes`][baclib.seq.genome.Genomes], [`PanPlasmids`][plong.compact.PanPlasmids],
 [`QuotientGraphs`][baclib.graph.models.QuotientGraphs],
 [`PlasmidComparisons`][plong.compare.PlasmidComparisons],
@@ -16,7 +16,7 @@ $w(p, g) = \max(c_g, 0.10)$ and edge kind `"backbone"` when $c_g \ge 0.50$ or `"
 $c_g < 0.50$, making conserved backbones and mobile bridges visually distinct.
 
 Examples:
-    Build a Stage-2 pan-graph node and link table in memory:
+    Build a pan-plasmid node and link table in memory:
 
     ```python
     from baclib.seq.gene import GeneFinder
@@ -74,7 +74,7 @@ class PanPoint(View["PanPoints"]):
 
 
 class PanPoints(Batch[PanPoint]):
-    r"""Columnar node table for Assembly, Stage-1, Stage-2, and Quotient node graphs."""
+    r"""Columnar node table for `Assemblies`, `Genomes`, `PanPlasmids`, and `QuotientGraphs` node graphs."""
 
     ids: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
     labels: Types.BytesArray = field(default_factory=lambda: Types.EMPTY_BYTES)
@@ -128,7 +128,7 @@ class PlasmidPoint(View["PlasmidPoints"]):
 
 
 class PlasmidPoints(Batch[PlasmidPoint]):
-    r"""Columnar plasmid vertex table for Stage-3 comparison, Stage-4 cluster, and search-hit graphs."""
+    r"""Columnar plasmid vertex table for pairwise comparison, plasmid cluster, and search-hit graphs."""
 
     ids: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
     labels: Types.BytesArray = field(default_factory=lambda: Types.EMPTY_BYTES)
@@ -199,7 +199,7 @@ class PlasmidLinks(Batch[PlasmidLink]):
 
 @final
 class GraphTables:
-    r"""Static helpers converting Stage 0–4, quotient, and search databases into flat node/link tables."""
+    r"""Static helpers converting plong `.bacz` archives and quotient graphs into flat node/link tables."""
 
     _HOMOLOGY_ORIENTATION: ClassVar[int] = 255
     _BACKBONE_CONSERVATION_MIN: ClassVar[float] = 0.50
@@ -356,10 +356,10 @@ class GraphTables:
         Seqs[Any],
         Seqs[Any],
     ]:
-        r"""Build gene-level graph tables from a Stage-1 [`Genomes`][baclib.seq.genome.Genomes] batch for one or more view modes.
+        r"""Build gene-level graph tables from a [`Genomes`][baclib.seq.genome.Genomes] batch for one or more view modes.
 
         Args:
-            genomes: Stage-1 [`Genomes`][baclib.seq.genome.Genomes] batch.
+            genomes: Extracted [`Genomes`][baclib.seq.genome.Genomes] gene-order graph batch.
             requested_views: View keys chosen from `"plasmids"`, `"pan"`, and `"constellation"`.
             include_homology: When `True`, add exact-protein identity links in `"plasmids"` mode.
 
@@ -634,10 +634,10 @@ class GraphTables:
         min_similarity: float = 0.70,
         include_homology: bool = True,
     ) -> tuple[PanPoints, PanLinks]:
-        r"""Convert a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database into `(PanPoints, PanLinks)`.
+        r"""Convert a [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database into `(PanPoints, PanLinks)`.
 
         Args:
-            pan: Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
+            pan: [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database.
             mode: Graph layout mode.
             min_similarity: Minimum [BLOSUM62](https://en.wikipedia.org/wiki/BLOSUM) similarity for
                 [Leiden](https://en.wikipedia.org/wiki/Leiden_algorithm) grouping (`"collapsed"` /
@@ -700,10 +700,10 @@ class GraphTables:
         min_similarity: float | None = None,
         max_nt_diffs: int = 15,
     ) -> tuple[PlasmidPoints, PlasmidLinks]:
-        r"""Convert Stage-3 [`PlasmidComparisons`][plong.compare.PlasmidComparisons] into `(PlasmidPoints, PlasmidLinks)`.
+        r"""Convert pairwise [`PlasmidComparisons`][plong.compare.PlasmidComparisons] into `(PlasmidPoints, PlasmidLinks)`.
 
         Args:
-            comparisons: Stage-3 comparison database.
+            comparisons: Pairwise [`PlasmidComparisons`][plong.compare.PlasmidComparisons] archive.
             mode: Edge filter mode.
             min_similarity: Optional similarity cutoff overriding the mode default.
             max_nt_diffs: Maximum coding nucleotide differences retained in `"outbreak"` mode.
@@ -716,7 +716,9 @@ class GraphTables:
             ValueError: If `mode` is unsupported.
         """
         if mode not in ("backbone", "cargo", "outbreak"):
-            raise ValueError(f"Unsupported Stage-3 table mode {mode!r}; expected 'backbone', 'cargo', or 'outbreak'.")
+            raise ValueError(
+                f"Unsupported PlasmidComparisons table mode {mode!r}; expected 'backbone', 'cargo', or 'outbreak'."
+            )
         m = comparisons.num_plasmids
         if m == 0:
             return PlasmidPoints.empty(), PlasmidLinks.empty()
@@ -788,10 +790,10 @@ class GraphTables:
         clusters: PlasmidClusters,
         mode: Literal["communities", "subtypes", "outbreaks"] = "communities",
     ) -> tuple[PlasmidPoints, PlasmidLinks]:
-        r"""Convert Stage-4 [`PlasmidClusters`][plong.cluster.PlasmidClusters] into `(PlasmidPoints, PlasmidLinks)`.
+        r"""Convert [`PlasmidClusters`][plong.cluster.PlasmidClusters] into `(PlasmidPoints, PlasmidLinks)`.
 
         Args:
-            clusters: Stage-4 clustering archive.
+            clusters: [`PlasmidClusters`][plong.cluster.PlasmidClusters] archive.
             mode: Clustering tier to display.
 
         Returns:
@@ -802,7 +804,7 @@ class GraphTables:
         """
         if mode not in ("communities", "subtypes", "outbreaks"):
             raise ValueError(
-                f"Unsupported Stage-4 table mode {mode!r}; expected 'communities', 'subtypes', or 'outbreaks'."
+                f"Unsupported PlasmidClusters table mode {mode!r}; expected 'communities', 'subtypes', or 'outbreaks'."
             )
         m = clusters.num_plasmids
         if m == 0:
@@ -999,7 +1001,7 @@ class GraphTables:
         cls,
         assemblies: Assemblies,
     ) -> tuple[PanPoints, PanLinks, Types.UInt32Array]:
-        r"""Build a unitig overlap graph table from a Stage-0 [`Assemblies`][baclib.seq.assembly.Assemblies] batch.
+        r"""Build a unitig overlap graph table from an [`Assemblies`][baclib.seq.assembly.Assemblies] batch.
 
         Returns `(points, links, dna_ids)` with one node per active unitig (sized by contig length
         in bp and colored by plasmid record index) and deduplicated bidirected overlap links.

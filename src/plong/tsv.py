@@ -3,16 +3,16 @@ r"""Tab-separated (TSV) writers and auto-dispatch exporter for plong `.bacz` arc
 Each plong result container has a matching [`TsvWriter`][baclib.io.tsv.TsvWriter] subclass backed
 by baclib's parallel [Rust](https://www.rust-lang.org/) tabular formatter:
 
-- [`AssembliesTsvWriter`][plong.tsv.AssembliesTsvWriter]: Stage-0
-  [`Assemblies`][baclib.seq.assembly.Assemblies] (`plasmids`, `unitigs`, or `links` table).
-- [`PlasmidsTsvWriter`][plong.tsv.PlasmidsTsvWriter]: Stage-1 [`Genomes`][baclib.seq.genome.Genomes]
-  (`plasmids` or `orfs` table).
-- [`PanPlasmidsTsvWriter`][plong.tsv.PanPlasmidsTsvWriter]: Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids]
-  (`plasmids` or `proteins` table).
-- [`ComparisonsTsvWriter`][plong.tsv.ComparisonsTsvWriter]: Stage-3
-  [`PlasmidComparisons`][plong.compare.PlasmidComparisons] pairwise metrics.
-- [`ClustersTsvWriter`][plong.tsv.ClustersTsvWriter]: Stage-4
-  [`PlasmidClusters`][plong.cluster.PlasmidClusters] (`assignments`, `communities`, or `edges` table).
+- [`AssembliesTsvWriter`][plong.tsv.AssembliesTsvWriter]: assembly graphs
+  ([`Assemblies`][baclib.seq.assembly.Assemblies]; `plasmids`, `unitigs`, or `links` table).
+- [`PlasmidsTsvWriter`][plong.tsv.PlasmidsTsvWriter]: gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes];
+  `plasmids` or `orfs` table).
+- [`PanPlasmidsTsvWriter`][plong.tsv.PanPlasmidsTsvWriter]: pan-plasmid databases ([`PanPlasmids`][plong.compact.PanPlasmids];
+  `plasmids` or `proteins` table).
+- [`ComparisonsTsvWriter`][plong.tsv.ComparisonsTsvWriter]: pairwise comparisons
+  ([`PlasmidComparisons`][plong.compare.PlasmidComparisons]).
+- [`ClustersTsvWriter`][plong.tsv.ClustersTsvWriter]: plasmid clusters
+  ([`PlasmidClusters`][plong.cluster.PlasmidClusters]; `assignments`, `communities`, or `edges` table).
 - [`SearchHitsTsvWriter`][plong.tsv.SearchHitsTsvWriter]: [`SearchHits`][plong.search.SearchHits]
   query-vs-database hits.
 - [`PlongTsv`][plong.tsv.PlongTsv]: auto-detects the archive type, streams Row Groups out of core
@@ -25,7 +25,7 @@ All writers format booleans as lowercase `true`/`false`, missing or NaN values a
 bitmasks as pipe-separated flag names (`NONE` when zero).
 
 Examples:
-    Serialize Stage-1 plasmids directly to TSV bytes and select a reordered column subset:
+    Serialize extracted `Genomes` plasmids directly to TSV bytes and select a reordered column subset:
 
     ```python
     from baclib.seq.gene import GeneFinder
@@ -108,7 +108,7 @@ class _MultiTableTsvWriter[T: View[Any], B: Batch[Any]](TsvWriter[T, B]):
 
 
 class PlasmidsTsvWriter(_MultiTableTsvWriter[Genome, Genomes]):
-    r"""TSV writer for Stage-1 [`Genomes`][baclib.seq.genome.Genomes] archives supporting `plasmids` and `orfs` tables."""
+    r"""TSV writer for gene-order graph ([`Genomes`][baclib.seq.genome.Genomes]) archives supporting `plasmids` and `orfs` tables."""
 
     DEFAULT_TABLE: ClassVar[str] = "plasmids"
     TABLES: ClassVar[dict[str, tuple[str, ...]]] = {
@@ -187,7 +187,7 @@ class PlasmidsTsvWriter(_MultiTableTsvWriter[Genome, Genomes]):
 
 
 class PanPlasmidsTsvWriter(_MultiTableTsvWriter[PanPlasmid, PanPlasmids]):
-    r"""TSV writer for Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] archives (`plasmids` and `proteins` tables)."""
+    r"""TSV writer for pan-plasmid ([`PanPlasmids`][plong.compact.PanPlasmids]) archives (`plasmids` and `proteins` tables)."""
 
     DEFAULT_TABLE: ClassVar[str] = "plasmids"
     TABLES: ClassVar[dict[str, tuple[str, ...]]] = {
@@ -277,7 +277,7 @@ class PanPlasmidsTsvWriter(_MultiTableTsvWriter[PanPlasmid, PanPlasmids]):
 
 
 class ComparisonsTsvWriter(TsvWriter[PlasmidComparison, PlasmidComparisons]):
-    r"""TSV writer for Stage-3 [`PlasmidComparisons`][plong.compare.PlasmidComparisons] pairwise metrics.
+    r"""TSV writer for pairwise [`PlasmidComparisons`][plong.compare.PlasmidComparisons] metrics.
 
     Attributes:
         COLUMNS: Default schema covering query/target metadata, structural similarity,
@@ -369,7 +369,7 @@ class ComparisonsTsvWriter(TsvWriter[PlasmidComparison, PlasmidComparisons]):
 
 
 class ClustersTsvWriter(_MultiTableTsvWriter[PlasmidCluster, PlasmidClusters]):
-    r"""TSV writer for Stage-4 [`PlasmidClusters`][plong.cluster.PlasmidClusters] (`assignments`, `communities`, `edges`)."""
+    r"""TSV writer for [`PlasmidClusters`][plong.cluster.PlasmidClusters] archives (`assignments`, `communities`, `edges`)."""
 
     DEFAULT_TABLE: ClassVar[str] = "assignments"
     TABLES: ClassVar[dict[str, tuple[str, ...]]] = {
@@ -672,7 +672,7 @@ class SearchHitsTsvWriter(TsvWriter[SearchHit, SearchHits]):
 
 
 class AssembliesTsvWriter(_MultiTableTsvWriter[Assembly, Assemblies]):
-    r"""TSV writer for Stage-0 [`Assemblies`][baclib.seq.assembly.Assemblies] archives (`plasmids`, `unitigs`, and `links` tables)."""
+    r"""TSV writer for assembly graph ([`Assemblies`][baclib.seq.assembly.Assemblies]) archives (`plasmids`, `unitigs`, and `links` tables)."""
 
     DEFAULT_TABLE: ClassVar[str] = "plasmids"
     TABLES: ClassVar[dict[str, tuple[str, ...]]] = {

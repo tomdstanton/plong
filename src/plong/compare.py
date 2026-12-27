@@ -1,6 +1,6 @@
-r"""Stage-3 pairwise plasmid comparison: gene-order alignment, backbone/cargo decomposition, and codon divergence.
+r"""Pairwise plasmid comparison: gene-order alignment, backbone/cargo decomposition, and codon divergence.
 
-[`Comparator`][plong.compare.Comparator] compares plasmids inside a Stage-2
+[`Comparator`][plong.compare.Comparator] compares plasmids inside a pan-plasmid database
 [`PanPlasmids`][plong.compact.PanPlasmids] database in four sequential steps and returns a sparse
 [`PlasmidComparisons`][plong.compare.PlasmidComparisons] table:
 
@@ -63,7 +63,7 @@ Examples:
 """
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import field
 from enum import IntFlag
 from typing import Any, ClassVar, Literal, Self
@@ -78,7 +78,7 @@ from baclib.struct import Batch, Column, RaggedBatch, View
 from baclib.types import Types
 
 from plong.compact import PanPlasmids
-from plong.io import StageEvent
+from plong.io import StepEvent
 
 
 class PlasmidComparisonFlags(IntFlag):
@@ -123,7 +123,7 @@ class PlasmidSummary(View["PlasmidSummaries"]):
 
 
 class PlasmidSummaries(Batch[PlasmidSummary], KeyedBase):
-    r"""Shared per-plasmid metadata table attached to Stage-3 comparisons, Stage-4 clusters, and search hits.
+    r"""Shared per-plasmid metadata table attached to pairwise comparisons, plasmid clusters, and search hits.
 
     Attributes:
         names: Fixed-width byte strings naming each plasmid.
@@ -144,10 +144,10 @@ class PlasmidSummaries(Batch[PlasmidSummary], KeyedBase):
 
     @classmethod
     def from_pan(cls, pan: PanPlasmids, backbone_masses: Types.Float32Array) -> Self:
-        r"""Build plasmid metadata summaries from a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] batch.
+        r"""Build plasmid metadata summaries from a [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database.
 
         Args:
-            pan: Source Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
+            pan: Source [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database.
             backbone_masses: Precomputed per-plasmid backbone mass array.
 
         Returns:
@@ -306,7 +306,7 @@ class PlasmidComparison(View["PlasmidComparisons"]):
 
 
 class PlasmidComparisons(RaggedBatch[PlasmidComparison]):
-    r"""Stage-3 sparse pairwise plasmid comparison table composing [`Decomps`][plong.compare.Decomps] and [`Divergences`][plong.compare.Divergences].
+    r"""Sparse pairwise plasmid comparison table composing [`Decomps`][plong.compare.Decomps] and [`Divergences`][plong.compare.Divergences].
 
     Each row stores one retained plasmid pair `(query_index, target_index)` together with nested
     structural scores (`decomps`), coding nucleotide divergence (`divergences`), and optional ragged
@@ -458,7 +458,7 @@ class PlasmidComparisons(RaggedBatch[PlasmidComparison]):
 
 
 class Comparator(Tool[PanPlasmids, PlasmidComparisons]):
-    r"""Stage-3 tool aligning plasmid gene-order graphs and computing backbone, cargo, and SNP divergence.
+    r"""Tool aligning plasmid gene-order graphs and computing backbone, cargo, and SNP divergence.
 
     Attributes:
         min_prefilter_sim: Minimum max-containment overlap in [0, 1] to pass candidate screening.
@@ -944,16 +944,13 @@ class Comparator(Tool[PanPlasmids, PlasmidComparisons]):
         /,
         *,
         queries: Sequence[int | str | bytes] | Types.Int32Array | Types.UInt32Array | Types.BytesArray | None = None,
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> PlasmidComparisons:
-        r"""Compare plasmids inside a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
+        r"""Compare plasmids inside a [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database.
 
         Args:
-            pan: Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
+            pan: [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database.
             queries: Optional plasmid indices or accession names restricting query rows (`None`
                 compares all upper-triangle pairs $0 \le q < t < M$).
-            on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records after
-                each internal step.
 
         Returns:
             Sparse [`PlasmidComparisons`][plong.compare.PlasmidComparisons] table of retained pairs.
@@ -964,7 +961,7 @@ class Comparator(Tool[PanPlasmids, PlasmidComparisons]):
             IndexError: If an integer index in `queries` is out of bounds.
         """
         if not isinstance(pan, PanPlasmids):
-            raise TypeError(f"Comparator expects a Stage-2 PanPlasmids batch, got {type(pan).__name__}.")
+            raise TypeError(f"Comparator expects a PanPlasmids batch, got {type(pan).__name__}.")
         m, total_v = len(pan), pan.total_nodes
         has_cons = total_v > 0 and len(pan.protein_conservation) > 0
         act_cons = pan.node_conservation.astype(np.float64) if has_cons else np.ones(total_v, dtype=np.float64)
@@ -976,7 +973,7 @@ class Comparator(Tool[PanPlasmids, PlasmidComparisons]):
 
         t0 = time.perf_counter()
         cand_q, cand_t = self._prefilter(pan, h_eff, q_idx)
-        StageEvent.emit(on_stage, "prefilter", t0, {"n_plasmids": m, "n_candidates": len(cand_q)})
+        StepEvent.emit("prefilter", t0, {"n_plasmids": m, "n_candidates": len(cand_q)})
         if len(cand_q) == 0:
             return self._empty_result(pan, bb_f32)
 
@@ -1001,7 +998,7 @@ class Comparator(Tool[PanPlasmids, PlasmidComparisons]):
         cand_q, cand_t, q_nodes, t_nodes, offsets, lengths = self._compact_matchings(
             matchings, matchings.lengths >= np.int32(self.min_matched_genes)
         )
-        StageEvent.emit(on_stage, "align", t0, {"n_aligned_pairs": len(cand_q), "n_matched_orthologs": len(q_nodes)})
+        StepEvent.emit("align", t0, {"n_aligned_pairs": len(cand_q), "n_matched_orthologs": len(q_nodes)})
         if len(cand_q) == 0:
             return self._empty_result(pan, bb_f32)
 
@@ -1015,15 +1012,14 @@ class Comparator(Tool[PanPlasmids, PlasmidComparisons]):
             ) >= np.float32(self.min_similarity)
             if not bool(np.all(keep_s)):
                 if not bool(np.any(keep_s)):
-                    StageEvent.emit(on_stage, "decompose", t0, {"n_retained_pairs": 0})
+                    StepEvent.emit("decompose", t0, {"n_retained_pairs": 0})
                     return self._empty_result(pan, bb_f32)
                 n_keep = keep_s[np.repeat(np.arange(len(lengths), dtype=np.int32), lengths)]
                 cand_q, cand_t, lengths = cand_q[keep_s], cand_t[keep_s], lengths[keep_s]
                 q_nodes, t_nodes, gq, gt = q_nodes[n_keep], t_nodes[n_keep], gq[n_keep], gt[n_keep]
                 offsets = PlasmidComparisons.lengths_to_offsets(lengths)
                 decomps = decomps[keep_s]
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "decompose",
             t0,
             {"n_retained_pairs": len(cand_q), "n_inversion_pairs": int(np.count_nonzero(decomps.inversions > 0))},
@@ -1032,8 +1028,7 @@ class Comparator(Tool[PanPlasmids, PlasmidComparisons]):
         t0 = time.perf_counter()
         divergences, n_unique_alleles = self._compute_divergence(pan, gq, gt, lengths)
         is_ident = (lengths > 0) & (divergences.nt_diffs == 0) & (divergences.indel_bp == 0)
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "divergence",
             t0,
             {"n_unique_allele_pairs": n_unique_alleles, "n_identical_pairs": int(np.count_nonzero(is_ident))},

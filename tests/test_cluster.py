@@ -1,4 +1,4 @@
-r"""Unit and empirical integration tests for Stage-4 3-tier plasmid clustering (`plong.cluster`)."""
+r"""Unit and empirical integration tests for 3-tier plasmid clustering (`plong.cluster`)."""
 
 from pathlib import Path
 
@@ -21,14 +21,14 @@ from plong.cluster import (
 )
 from plong.compact import Compactor
 from plong.compare import Comparator
-from plong.io import Archive, StageEvent
+from plong.io import Archive, StepEvent
 from plong.tables import GraphTables
 
 DATA_INCN_BACZ = Path(__file__).resolve().parent / "data" / "incn_smart.bacz"
 
 
 class SyntheticClusterBuilder:
-    r"""Deterministic synthetic multi-lineage plasmid builder for Stage-4 clustering tests."""
+    r"""Deterministic synthetic multi-lineage plasmid builder for clustering tests."""
 
     _CODONS: tuple[bytes, ...] = tuple(
         b"GCT TGT GAT GAA TTT GGT CAT ATT AAA CTG ATG AAT CCT CAA CGT TCT ACT GTT TGG TAT".split()
@@ -102,7 +102,7 @@ class SyntheticClusterBuilder:
         )
 
 
-class TestStage4Cluster:
+class TestCluster:
     def test_three_tier_hierarchy_fragments_cointegrates_and_circular_medoid(self) -> None:
         bb_a = [(f"a{i}".encode(), SyntheticClusterBuilder.cds(100 + i), 1) for i in range(8)]
         bb_b = [(f"b{i}".encode(), SyntheticClusterBuilder.cds(200 + i), 1) for i in range(8)]
@@ -140,9 +140,10 @@ class TestStage4Cluster:
         pan = Compactor()(SyntheticClusterBuilder.build_genomes(specs))
         cmp_batch = Comparator(min_prefilter_sim=0.05)(pan)
 
-        stages: list[StageEvent] = []
-        clusters = Clusterer(max_outbreak_snps=15)(cmp_batch, on_stage=stages.append)
-        assert [s.stage for s in stages] == ["communities", "subtypes", "outbreaks"]
+        steps: list[StepEvent] = []
+        with StepEvent.listen(steps.append):
+            clusters = Clusterer(max_outbreak_snps=15)(cmp_batch)
+        assert [s.step for s in steps] == ["communities", "subtypes", "outbreaks"]
         assert isinstance(clusters, Clusters)
         assert isinstance(clusters, PlasmidClusters)
         assert isinstance(clusters[0], PlasmidCluster)
@@ -202,7 +203,7 @@ class TestStage4Cluster:
         genomes = SyntheticClusterBuilder.build_genomes(
             [(b"p_a1", True, g_a), (b"p_a2", True, g_a), (b"p_solo", False, g_b)]
         )
-        # Pipeline chaining from Stage-1 Genomes via `|`.
+        # Pipeline chaining from Genomes via `|`.
         clusters = (Compactor() | Comparator() | Clusterer())(genomes)
         assert len(clusters) == 2
         assert clusters.lengths.tolist() == [2, 1]
@@ -210,7 +211,7 @@ class TestStage4Cluster:
         assert CommunityFlags.SINGLETON in clusters[1].flags
 
         # .bacz BatchStore, Archive.load, slicing, and Arrow round-trip.
-        out = tmp_path / "stage4.bacz"
+        out = tmp_path / "clusters.bacz"
         clusters.save(out)
         with BatchStore.open(out) as store:
             loaded = store.to_batch()
@@ -245,9 +246,10 @@ class TestStage4Cluster:
         pan = Compactor()(SyntheticClusterBuilder.build_genomes(specs))
         cmp_batch = Comparator(min_prefilter_sim=0.05, min_similarity=0.05)(pan)
 
-        stages: list[StageEvent] = []
-        clusters = Clusterer()(cmp_batch, on_stage=stages.append)
-        assert int(stages[0].metrics["n_hubs"]) >= 1
+        steps: list[StepEvent] = []
+        with StepEvent.listen(steps.append):
+            clusters = Clusterer()(cmp_batch)
+        assert int(steps[0].metrics["n_hubs"]) >= 1
         idx = {name.decode(): i for i, name in enumerate(clusters.plasmids.names.tolist())}
         asgn = clusters.assignments
         c_id, s_id = asgn.community_ids, asgn.subtype_ids
@@ -270,7 +272,7 @@ class TestStage4Cluster:
         with pytest.raises(ValueError, match="max_subtype_indels"):
             Clusterer(max_subtype_indels=-1)
 
-    @pytest.mark.skipif(not DATA_INCN_BACZ.is_file(), reason="IncN Stage-1 benchmark archive not present")
+    @pytest.mark.skipif(not DATA_INCN_BACZ.is_file(), reason="IncN Genomes benchmark archive not present")
     def test_empirical_incn_subset_cluster_and_tables(self) -> None:
         g_sub = Genomes.load(DATA_INCN_BACZ)[:6]
         clusters = (Compactor() | Comparator() | Clusterer())(g_sub)

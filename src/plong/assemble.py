@@ -1,9 +1,9 @@
-r"""Stage-0 pan-gene-graph-guided plasmid assembly ([`PlasmidAssembler`][plong.assemble.PlasmidAssembler]).
+r"""Pan-gene-graph-guided plasmid assembly ([`PlasmidAssembler`][plong.assemble.PlasmidAssembler]).
 
 Assembles plasmids from single-sample short reads, long reads, hybrid reads, or pre-built
 [GFA](https://gfa-spec.github.io/GFA-spec/) / [`Assemblies`][baclib.seq.assembly.Assemblies] graphs
 using a precomputed [`PanPriors`][plong.prior.PanPriors] orthologous-family neighborhood prior (or
-a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] archive compiled on demand via
+a [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database compiled on demand via
 [`PriorBuilder`][plong.prior.PriorBuilder]).
 
 Inspired by biosyntheticSPAdes and generalized to the full plasmid pangenome graph, every oriented
@@ -43,7 +43,6 @@ Examples:
 """
 
 import time
-from collections.abc import Callable
 from dataclasses import field
 from typing import Any, ClassVar, Literal
 
@@ -67,7 +66,7 @@ from baclib.types import Types
 from plong._native.assemble import NativeAssemble
 from plong._resolve import _GraphResolver
 from plong.compact import PanPlasmids
-from plong.io import StageEvent
+from plong.io import StepEvent
 from plong.prior import PanPriors, PriorBuilder
 
 
@@ -91,17 +90,16 @@ class BoundPlasmidAssembler(Struct):
         *,
         base_graph: Assemblies | None = None,
         sample: bytes | str = b"sample",
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> Assemblies:
         r"""Assemble plasmids from `reads` and/or `base_graph` using the bound [`PanPriors`][plong.prior.PanPriors]."""
-        return self.assembler._run_bound(reads, self.priors, base_graph=base_graph, sample=sample, on_stage=on_stage)
+        return self.assembler._run_bound(reads, self.priors, base_graph=base_graph, sample=sample)
 
 
 class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
-    r"""Stage-0 pan-gene-graph-guided plasmid assembler producing [`Assemblies`][baclib.seq.assembly.Assemblies].
+    r"""Pan-gene-graph-guided plasmid assembler producing [`Assemblies`][baclib.seq.assembly.Assemblies].
 
-    Always requires a pan-gene neighborhood prior ([`PanPriors`][plong.prior.PanPriors] or Stage-2
-    [`PanPlasmids`][plong.compact.PanPlasmids]). Call [`bind_db`][plong.assemble.PlasmidAssembler.bind_db]
+    Always requires a pan-gene synteny prior ([`PanPriors`][plong.prior.PanPriors] or pan-plasmid
+    database [`PanPlasmids`][plong.compact.PanPlasmids]). Call [`bind_db`][plong.assemble.PlasmidAssembler.bind_db]
     to cache a compiled prior across multiple isolates.
 
     References:
@@ -172,14 +170,12 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
     def bind_db(
         self,
         db: PanPriors | PanPlasmids,
-        *,
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> BoundPlasmidAssembler:
-        r"""Bind a [`PanPriors`][plong.prior.PanPriors] (or compile a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids]) for reuse."""
+        r"""Bind a [`PanPriors`][plong.prior.PanPriors] (or compile a [`PanPlasmids`][plong.compact.PanPlasmids] database) for reuse."""
         if isinstance(db, PanPriors):
             return BoundPlasmidAssembler(assembler=self, priors=db)
         if isinstance(db, PanPlasmids):
-            return BoundPlasmidAssembler(assembler=self, priors=self.prior_builder(db, on_stage=on_stage))
+            return BoundPlasmidAssembler(assembler=self, priors=self.prior_builder(db))
         raise TypeError(f"Expected PanPriors or PanPlasmids database, got {type(db).__name__}.")
 
     @staticmethod
@@ -249,7 +245,6 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
         short_reads: Reads,
         long_reads: Reads,
         sample_b: bytes,
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> Assemblies:
         if len(raw_graph) == 0 or raw_graph.total_nodes == 0:
             return Assemblies.empty()
@@ -397,8 +392,7 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
                     min_stitch_score=float(self.min_stitch_score),
                     min_stitch_margin=float(self.min_stitch_margin),
                 )
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "bridge" if len(long_reads) > 0 else "solve",
             t_solve,
             {"n_stitches": n_stitches, "n_unitigs": graph.total_nodes},
@@ -493,7 +487,7 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
                     candidates.append((c_len, c_arr))
 
         if not candidates:
-            StageEvent.emit(on_stage, "extract", t_ext, {"n_plasmids": 0, "n_unitigs": 0})
+            StepEvent.emit("extract", t_ext, {"n_plasmids": 0, "n_unitigs": 0})
             return Assemblies.empty()
 
         candidates.sort(key=lambda item: item[0], reverse=True)
@@ -539,9 +533,8 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
             color_sets=csets,
         ).with_walks(SafeWalker(), node_cover=True)
         if used_raw_lr_fill and self.polisher_rounds > 0 and len(short_reads) > 0:
-            out = self._polish_plasmids(out, short_reads, rounds=int(self.polisher_rounds), on_stage=on_stage)
-        StageEvent.emit(
-            on_stage,
+            out = self._polish_plasmids(out, short_reads, rounds=int(self.polisher_rounds))
+        StepEvent.emit(
             "extract",
             t_ext,
             {"n_plasmids": len(out), "n_unitigs": out.total_nodes, "n_walks": len(out.paths)},
@@ -556,17 +549,15 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
         short_reads: Reads | None = None,
         long_reads: Reads | None = None,
         sample: bytes | str = b"sample",
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> Assemblies:
         r"""Resolve a draft [`Assemblies`][baclib.seq.assembly.Assemblies] graph into named plasmids guided by `db`."""
-        bound = self.bind_db(db, on_stage=on_stage)
+        bound = self.bind_db(db)
         return self._resolve_with_priors(
             raw_graph,
             bound.priors,
             short_reads=Reads.empty() if short_reads is None else short_reads,
             long_reads=Reads.empty() if long_reads is None else long_reads,
             sample_b=self._encode_sample(sample),
-            on_stage=on_stage,
         )
 
     def _polish_plasmids(
@@ -576,7 +567,6 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
         *,
         rounds: int | None = None,
         is_long: bool = False,
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> Assemblies:
         n_rounds = (1 if is_long else int(self.polisher_rounds)) if rounds is None else int(rounds)
         if n_rounds <= 0 or len(reads) == 0 or len(plasmids) == 0 or plasmids.total_nodes == 0:
@@ -599,7 +589,7 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
             contigs=polished_ctgs,
             contig_lengths=polished_ctgs.lengths.astype(np.int32, copy=False),
         ).with_walks(SafeWalker(), node_cover=True)
-        StageEvent.emit(on_stage, "polish", t0, {"n_unitigs": out.total_nodes, "rounds": n_rounds})
+        StepEvent.emit("polish", t0, {"n_unitigs": out.total_nodes, "rounds": n_rounds})
         return out
 
     @staticmethod
@@ -651,7 +641,6 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
         *,
         priors: PanPriors,
         sample_b: bytes,
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> Assemblies:
         if not self.rescue_unmapped_short or len(short_reads) < 2 or full_long_graph.total_nodes == 0:
             return existing_plasmids
@@ -670,7 +659,7 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
             mapped[1:] |= both
         unmapped = short_reads[~mapped]
         if len(unmapped) < 2:
-            StageEvent.emit(on_stage, "rescue", t0, {"unmapped_reads": len(unmapped), "n_rescued": 0})
+            StepEvent.emit("rescue", t0, {"unmapped_reads": len(unmapped), "n_rescued": 0})
             return existing_plasmids
 
         capped_u = self._cap_short_reads(unmapped, int(self.max_short_bp))
@@ -679,7 +668,7 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
             short_raw, priors, short_reads=capped_u, long_reads=Reads.empty(), sample_b=sample_b
         )
         if len(rescued) == 0:
-            StageEvent.emit(on_stage, "rescue", t0, {"unmapped_reads": len(unmapped), "n_rescued": 0})
+            StepEvent.emit("rescue", t0, {"unmapped_reads": len(unmapped), "n_rescued": 0})
             return existing_plasmids
 
         ref_hashes: set[int] = set()
@@ -697,14 +686,14 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
             if self._kmer_containment(rescued[i].contigs, ref_hashes) < self._RESCUE_DUP_CONTAINMENT
         ]
         if not keep_r:
-            StageEvent.emit(on_stage, "rescue", t0, {"unmapped_reads": len(unmapped), "n_rescued": 0})
+            StepEvent.emit("rescue", t0, {"unmapped_reads": len(unmapped), "n_rescued": 0})
             return existing_plasmids
 
         rescued_kept = rescued[np.array(keep_r, dtype=np.int32)]
         start_num = len(existing_plasmids) + 1
         new_names = [b"%b_p%d" % (sample_b, start_num + j) for j in range(len(rescued_kept))]
         rescued_kept = rescued_kept.replace(names=np.array(new_names, dtype="S"))
-        StageEvent.emit(on_stage, "rescue", t0, {"unmapped_reads": len(unmapped), "n_rescued": len(rescued_kept)})
+        StepEvent.emit("rescue", t0, {"unmapped_reads": len(unmapped), "n_rescued": len(rescued_kept)})
         return rescued_kept if len(existing_plasmids) == 0 else Assemblies.concat([existing_plasmids, rescued_kept])
 
     def _run_bound(
@@ -714,7 +703,6 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
         *,
         base_graph: Assemblies | None = None,
         sample: bytes | str = b"sample",
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> Assemblies:
         sample_b = self._encode_sample(sample)
         long_mask = reads.is_long_mask if len(reads) > 0 else Types.EMPTY_BOOL
@@ -730,12 +718,11 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
                 short_reads=short_reads,
                 long_reads=long_reads,
                 sample_b=sample_b,
-                on_stage=on_stage,
             )
             if len(short_reads) > 0:
-                plasmids = self._polish_plasmids(plasmids, short_reads, on_stage=on_stage)
+                plasmids = self._polish_plasmids(plasmids, short_reads)
                 plasmids = self._rescue_unmapped_short(
-                    base_graph, plasmids, short_reads, priors=priors, sample_b=sample_b, on_stage=on_stage
+                    base_graph, plasmids, short_reads, priors=priors, sample_b=sample_b
                 )
             return plasmids
 
@@ -746,21 +733,21 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
             t0 = time.perf_counter()
             capped_s = self._cap_short_reads(short_reads, int(self.max_short_bp))
             raw = self._run_short_cdbg(capped_s)
-            StageEvent.emit(on_stage, "cdbg", t0, {"reads": len(capped_s), "unitigs": raw.total_nodes})
+            StepEvent.emit("cdbg", t0, {"reads": len(capped_s), "unitigs": raw.total_nodes})
             return self._resolve_with_priors(
-                raw, priors, short_reads=capped_s, long_reads=Reads.empty(), sample_b=sample_b, on_stage=on_stage
+                raw, priors, short_reads=capped_s, long_reads=Reads.empty(), sample_b=sample_b
             )
 
         if self.mode == "long" or (self.mode == "auto" and has_long and not has_short):
             t0 = time.perf_counter()
             capped_l = self._cap_long_reads(long_reads if len(long_reads) > 0 else reads, int(self.max_long_bp))
             raw = self.mdbg(capped_l)
-            StageEvent.emit(on_stage, "mdbg", t0, {"reads": len(capped_l), "unitigs": raw.total_nodes})
+            StepEvent.emit("mdbg", t0, {"reads": len(capped_l), "unitigs": raw.total_nodes})
             plasmids = self._resolve_with_priors(
-                raw, priors, short_reads=Reads.empty(), long_reads=capped_l, sample_b=sample_b, on_stage=on_stage
+                raw, priors, short_reads=Reads.empty(), long_reads=capped_l, sample_b=sample_b
             )
             if int(self.polisher_rounds) > 0:
-                plasmids = self._polish_plasmids(plasmids, capped_l, rounds=1, is_long=True, on_stage=on_stage)
+                plasmids = self._polish_plasmids(plasmids, capped_l, rounds=1, is_long=True)
             return plasmids
 
         capped_s = self._cap_short_reads(short_reads, int(self.max_short_bp))
@@ -772,21 +759,19 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
         if use_long_first:
             t0 = time.perf_counter()
             long_raw = self.mdbg(capped_l)
-            StageEvent.emit(on_stage, "mdbg", t0, {"reads": len(capped_l), "unitigs": long_raw.total_nodes})
+            StepEvent.emit("mdbg", t0, {"reads": len(capped_l), "unitigs": long_raw.total_nodes})
             if self.hybrid_mode == "long_first" or self._graph_n50(long_raw) >= 10_000:
                 plasmids = self._resolve_with_priors(
-                    long_raw, priors, short_reads=capped_s, long_reads=capped_l, sample_b=sample_b, on_stage=on_stage
+                    long_raw, priors, short_reads=capped_s, long_reads=capped_l, sample_b=sample_b
                 )
-                plasmids = self._polish_plasmids(plasmids, capped_s, on_stage=on_stage)
-                return self._rescue_unmapped_short(
-                    long_raw, plasmids, capped_s, priors=priors, sample_b=sample_b, on_stage=on_stage
-                )
+                plasmids = self._polish_plasmids(plasmids, capped_s)
+                return self._rescue_unmapped_short(long_raw, plasmids, capped_s, priors=priors, sample_b=sample_b)
 
         t0 = time.perf_counter()
         short_raw = self._run_short_cdbg(capped_s)
-        StageEvent.emit(on_stage, "cdbg", t0, {"reads": len(capped_s), "unitigs": short_raw.total_nodes})
+        StepEvent.emit("cdbg", t0, {"reads": len(capped_s), "unitigs": short_raw.total_nodes})
         return self._resolve_with_priors(
-            short_raw, priors, short_reads=capped_s, long_reads=capped_l, sample_b=sample_b, on_stage=on_stage
+            short_raw, priors, short_reads=capped_s, long_reads=capped_l, sample_b=sample_b
         )
 
     def __call__(
@@ -797,7 +782,6 @@ class PlasmidAssembler(Pipeline[tuple[Reads, PanPriors], Assemblies]):
         *,
         base_graph: Assemblies | None = None,
         sample: bytes | str = b"sample",
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> Assemblies:
         r"""Assemble plasmids from `reads` and/or `base_graph` guided by `db` (`PanPriors` or `PanPlasmids`)."""
-        return self.bind_db(db, on_stage=on_stage)(reads, base_graph=base_graph, sample=sample, on_stage=on_stage)
+        return self.bind_db(db)(reads, base_graph=base_graph, sample=sample)

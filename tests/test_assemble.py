@@ -1,4 +1,4 @@
-r"""Synthetic single-isolate tests for Stage-0 pan-gene-graph-guided plasmid assembly."""
+r"""Synthetic single-isolate tests for pan-gene-graph-guided plasmid assembly."""
 
 from pathlib import Path
 from typing import Any
@@ -21,7 +21,7 @@ from plong.assemble import PlasmidAssembler
 from plong.cli import App
 from plong.compact import Compactor, PanPlasmids
 from plong.extract import Extractor
-from plong.io import Archive, ReadIngestor
+from plong.io import Archive, ReadIngestor, StepEvent
 from plong.pipeline import PlongPipeline
 from plong.prior import PanPriors, PriorBuilder
 from plong.tsv import PlongTsv
@@ -259,17 +259,17 @@ class TestPlasmidAssembly:
             read_len=3_500,
             seed=32,
         )
-        stages_bridge: list[str] = []
+        steps_bridge: list[str] = []
         out_bridge = tmp_path / "hyb_bridge.bacz"
-        PlongPipeline.assemble_files(
-            synth_isolate["priors"],
-            [r1, r2],
-            out_bridge,
-            assembler=self._fast_assembler(hybrid_mode="auto"),
-            long_reads=r9_fq,
-            on_stage=lambda ev: stages_bridge.append(ev.stage),
-        )
-        assert "cdbg" in stages_bridge and "bridge" in stages_bridge
+        with StepEvent.listen(lambda ev: steps_bridge.append(ev.step)):
+            PlongPipeline.assemble_files(
+                synth_isolate["priors"],
+                [r1, r2],
+                out_bridge,
+                assembler=self._fast_assembler(hybrid_mode="auto"),
+                long_reads=r9_fq,
+            )
+        assert "cdbg" in steps_bridge and "bridge" in steps_bridge
         asm_br = Archive.load(out_bridge)
         assert isinstance(asm_br, Assemblies) and len(asm_br) == 2
         assert max(int(np.sum(asm_br[i].contig_lengths)) for i in range(len(asm_br))) <= 13_000
@@ -281,17 +281,17 @@ class TestPlasmidAssembly:
             read_len=3_500,
             seed=33,
         )
-        stages_lf: list[str] = []
+        steps_lf: list[str] = []
         out_lf = tmp_path / "hyb_lf.bacz"
-        PlongPipeline.assemble_files(
-            synth_isolate["db"],
-            [r1, r2],
-            out_lf,
-            assembler=self._fast_assembler(hybrid_mode="long_first", polisher_rounds=1),
-            long_reads=hifi_fq,
-            on_stage=lambda ev: stages_lf.append(ev.stage),
-        )
-        assert "mdbg" in stages_lf and "polish" in stages_lf and "rescue" in stages_lf
+        with StepEvent.listen(lambda ev: steps_lf.append(ev.step)):
+            PlongPipeline.assemble_files(
+                synth_isolate["db"],
+                [r1, r2],
+                out_lf,
+                assembler=self._fast_assembler(hybrid_mode="long_first", polisher_rounds=1),
+                long_reads=hifi_fq,
+            )
+        assert "mdbg" in steps_lf and "polish" in steps_lf and "rescue" in steps_lf
         asm_lf = Archive.load(out_lf)
         assert isinstance(asm_lf, Assemblies) and len(asm_lf) == 2
         assert any(2_400 <= int(np.sum(asm_lf[i].contig_lengths)) <= 3_400 for i in range(len(asm_lf)))
@@ -334,6 +334,6 @@ class TestPlasmidAssembly:
             assert lines[0].startswith("plasmid\t") and len(lines) >= 2
 
         insp = Visualizer().inspect(out_bacz)
-        assert insp.stage == "assembly" and "assembly" in insp.views and "plasmids" in insp.views
+        assert insp.kind == "assemblies" and "assembly" in insp.views and "plasmids" in insp.views
         assert insp.views["assembly"].points.num_rows == asm.total_nodes and len(insp.dna_seqs) > 0
-        assert Visualizer().inspect(gfa_in).stage == "assembly"
+        assert Visualizer().inspect(gfa_in).kind == "assemblies"

@@ -41,16 +41,16 @@ uv pip install 'plong[all]'
 
 ### Command-line workflows
 
-Every stage reads from stdin and writes compact binary [`.bacz`](https://tomdstanton.github.io/baclib/reference/baclib/io/bacz/) streams to stdout when piped (refusing to dump binary output to an interactive terminal if `-o` is omitted). Downstream commands automatically run any earlier stages when given raw [FASTA](https://en.wikipedia.org/wiki/FASTA_format), `Seqs`, or `Assemblies` inputs.
+Every command reads from stdin and writes compact binary [`.bacz`](https://tomdstanton.github.io/baclib/reference/baclib/io/bacz/) streams to stdout when piped (refusing to dump binary output to an interactive terminal if `-o` is omitted). Downstream commands automatically run upstream steps when given raw [FASTA](https://en.wikipedia.org/wiki/FASTA_format), `Seqs`, or `Assemblies` inputs.
 
 ```bash
-# Build a Stage-2 plasmid database and compile a precomputed pan-gene prior from PLSDB
+# Build a pan-plasmid database and compile a precomputed pan-gene synteny prior from PLSDB
 plong fetch -s 573 | plong compact -o pan_573.bacz
 plong prior pan_573.bacz -o prior_573.bacz
 
-# Assemble plasmids guided by PanPriors and match against the Stage-2 database
+# Assemble plasmids guided by PanPriors and screen against the pan-plasmid database
 plong assemble prior_573.bacz sample_R1.fq.gz sample_R2.fq.gz --long ont.fq.gz \
-  | tee sample_asm.bacz \
+  | tee assemblies.bacz \
   | plong search pan_573.bacz \
   | plong tsv
 
@@ -58,9 +58,9 @@ plong assemble prior_573.bacz sample_R1.fq.gz sample_R2.fq.gz --long ont.fq.gz \
 plong cluster plasmids.fna | plong tsv > clusters.tsv
 plong compact plasmids.fna | plong viz
 
-# Stream sequences from NCBI Entrez efetch through every stage while saving checkpoints
+# Stream sequences from NCBI Entrez efetch through the clustering pipeline while saving checkpoints
 efetch -format fasta \
-  | plong extract -t circular | tee stage1.bacz \
+  | plong extract -t circular | tee genomes.bacz \
   | plong compact             | tee pan.bacz \
   | plong compare \
   | plong cluster \
@@ -70,8 +70,9 @@ efetch -format fasta \
 To inspect or keep intermediate files on disk, pass explicit `-o` paths at each step:
 
 ```bash
-plong extract plasmids.fna -t circular -o stage1.bacz
-plong compact stage1.bacz -o pan.bacz
+plong extract plasmids.fna -t circular -o genomes.bacz
+plong compact genomes.bacz -o pan.bacz
+plong prior pan.bacz -o priors.bacz
 plong compare pan.bacz -o comparisons.bacz
 plong cluster comparisons.bacz -o clusters.bacz
 plong search pan.bacz draft_assembly.fna -o hits.bacz
@@ -86,7 +87,7 @@ Every CLI subcommand wraps the same immutable [baclib](https://tomdstanton.githu
 ```python
 from plong.pipeline import PlongPipeline
 
-# Run all four classification stages from FASTA or any earlier .bacz archive
+# Run the clustering pipeline from FASTA or any upstream .bacz archive
 pipe = PlongPipeline()
 clusters = pipe.run_files("plasmids.fna")
 
@@ -116,36 +117,30 @@ Standard whole-sequence tools stumble on this structure in predictable ways:
 
 ## How plong Works
 
-plong links reference retrieval (`fetch`), read assembly (`assemble`), and a four-stage classification pipeline (`extract` -> `compact` -> `compare` -> `cluster`) alongside contig screening (`search`), tabular export (`tsv`), and interactive visualization (`viz`). Every stage reads and writes self-describing `.bacz` archives.
+plong is built as composable `.bacz` tools anchored around a shared **pan-plasmid database** (`PanPlasmids`), spanning database & prior construction (`fetch`, `extract`, `compact`, `prior`), pan-guided assembly & screening (`assemble`, `search`), pairwise comparison & three-tier clustering (`compare`, `cluster`, composed in `PlongPipeline`), and export & visualization (`tsv`, `viz`). Every tool reads and writes self-describing `.bacz` archives.
 
-### Fetching reference databases (`plong fetch`)
+### Database & pan-gene synteny priors (`fetch`, `extract`, `compact`, `prior`)
 
-`plong fetch` queries [PLSDB](https://ccb-microbe.cs.uni-saarland.de/plsdb2025/) directly via baclib's `PlsdbClient`, filtering by length (2–350 kbp by default, capturing 250–350 kbp IncHI1B/IncHI2 cointegrates while dropping >500 kbp / >1 Mbp misannotated chromosomal chunks), topology (circular by default), and optional NCBI TaxID or species filters. It stamps exact topology tags onto sequence headers, supports incremental updates via `--exclude existing.bacz`, and streams `Seqs` `.bacz` chunks directly into `plong compact` or compressed FASTA.
+- **Reference retrieval (`plong fetch`):** queries [PLSDB](https://ccb-microbe.cs.uni-saarland.de/plsdb2025/) directly via baclib's `PlsdbClient`, filtering by length (2–350 kbp by default, capturing 250–350 kbp IncHI1B/IncHI2 cointegrates while dropping >500 kbp / >1 Mbp misannotated chromosomal chunks), topology (circular by default), and optional NCBI TaxID or species filters. It stamps exact topology tags onto sequence headers, supports incremental updates via `--exclude existing.bacz`, and streams `Seqs` `.bacz` chunks directly into `plong compact` or compressed FASTA.
+- **Circular-aware gene-order graphs (`plong extract`):** calls [open reading frames](https://en.wikipedia.org/wiki/Open_reading_frame) (ORFs) using baclib's [Prodigal](https://github.com/hyattpd/Prodigal)-based gene caller, training shared models across 5% GC-content bands and scanning records in parallel into `Genomes` (`genomes.bacz`). On circular replicons, both ORF prediction and gene-to-gene adjacency wrap seamlessly across the sequence boundary so arbitrary FASTA cut points never split boundary genes. Assembly graphs (`Assemblies` and `.gfa`) project ORFs directly across unitig overlap [CIGARs](https://en.wikipedia.org/wiki/Sequence_alignment#Representations).
+- **Pan-plasmid database (`plong compact`):** rather than locking genes into rigid all-or-nothing orthogroups, `plong compact` compiles gene-order graphs into a shared `PanPlasmids` database (`pan.bacz`) with:
+  - **Continuous protein homology:** identical coding DNA sequences and identical proteins are stored once across the cohort. Homologous proteins are connected in a sparse [BLOSUM62](https://en.wikipedia.org/wiki/BLOSUM) similarity matrix (down to 35% amino-acid identity over 70% alignment span by default), so borderline homologs are never severed by a hard clustering boundary and synonymous DNA drift never obscures related backbones.
+  - **Lossless codon-level compression:** similar DNA alleles of a gene are stored as codon-by-codon deltas against shared keyframes, preserving every synonymous and non-synonymous nucleotide change for SNP and [dN/dS](https://en.wikipedia.org/wiki/Ka/Ks_ratio) calculations.
+  - **Automatic backbone vs. cargo weighting:** without any external insertion-sequence database, plong scores each protein's **neighbor consistency** across the cohort—how often it sits between homologous left and right neighbors and how many copies appear per plasmid. Single-copy operational backbone genes (rep, par, tra) score near 1.0, while multi-copy mobile elements (IS26, recombinases, jumping resistance cassettes) drop toward 0.0.
+- **Pan-gene synteny priors (`plong prior`):** compiles a `PanPlasmids` database into a compact `PanPriors` archive (`priors.bacz`) scaled to full PLSDB cohorts (50,000+ plasmids). Orthologous proteins are collapsed via Leiden CPM (`min_similarity = 0.80`), and a parallel Rust kernel (`pl_prior_build_transitions`) walks $h = 1 \dots 6$ hops across every replicon to precompute directional $5'/3'$ pole Shannon entropies, empirical-Bayes pole specificities, collinear and inverted log-odds scores, physical gap distributions, and pan-community co-membership weights.
 
-### Pan-gene priors (`plong prior`) and Stage-0 plasmid assembly (`plong assemble`)
+### Pan-guided plasmid assembly & contig screening (`assemble`, `search`)
 
-`plong prior` compiles a Stage-2 `PanPlasmids` database into a compact `PanPriors` `.bacz` archive scaled to full PLSDB cohorts (50,000+ plasmids): orthologous proteins are collapsed via Leiden CPM (`min_similarity = 0.80`), and a parallel Rust kernel (`pl_prior_build_transitions`) walks $h = 1 \dots 6$ hops across every replicon to precompute directional $5'/3'$ pole Shannon entropies, empirical-Bayes pole specificities, collinear and inverted log-odds scores, physical gap distributions, and pan-community co-membership weights.
-
-`plong assemble <database.bacz> [inputs...]` recovers plasmids from paired or interleaved short reads, long reads, hybrid short + long reads, or pre-built [GFA](https://gfa-spec.github.io/GFA-spec/) graphs into `Assemblies` `.bacz` archives (accepting either `PanPriors` or `PanPlasmids` directly):
+`plong assemble <database.bacz> [inputs...]` recovers plasmids from paired or interleaved short reads, long reads, hybrid short + long reads, or pre-built [GFA](https://gfa-spec.github.io/GFA-spec/) graphs into assembly graph archives (`Assemblies`, `assemblies.bacz`), accepting either `PanPriors` or `PanPlasmids` directly:
 
 - **Joint Rust physical-end solver:** fuses multi-hop `PanPriors` synteny across terminal ORFs, pan-community affinity, cDBG repeat-corridor paths (`pl_assemble_corridor_paths`), paired-end and split long-read pole links (`pl_assemble_read_pole_links`), and coverage/GC continuity into capacitated matching (`pl_assemble_solve_stitching`) with chimera-safe tie-margin gating.
 - **Exact DNA contraction & `0M` dropout scaffolding:** contracts confident cDBG repeat corridors, long-read spans, and local dovetail / $k=19$ tip micro-assemblies in parallel Rust (`pl_assemble_contract_walks`), detaches chromosomal arms across shared IS26/Tn3 bridges, partitions co-resident plasmids by pan-community affinity, and links unclosed syntenic dropouts inside the same plasmid `Assembly` via `0M` `ContigEdge` scaffolds and `Walks`.
 
-### Stage 1: Circular-aware gene extraction (`plong extract`)
+`plong search` screens query contigs or assembly graphs (`Assemblies`) against an existing `PanPlasmids` database without rebuilding it (`SearchHits`, `hits.bacz`), separating genuine plasmid matches from chromosomal contigs carrying a single transposon and optionally appending matched plasmids to the database.
 
-`plong extract` calls [open reading frames](https://en.wikipedia.org/wiki/Open_reading_frame) (ORFs) using baclib's [Prodigal](https://github.com/hyattpd/Prodigal)-based gene caller, training shared models across 5% GC-content bands and scanning records in parallel. On circular replicons, both ORF prediction and gene-to-gene adjacency wrap seamlessly across the sequence boundary so arbitrary FASTA cut points never split boundary genes. Stage-0 `Assemblies` and `.gfa` graphs project ORFs directly across unitig overlap [CIGARs](https://en.wikipedia.org/wiki/Sequence_alignment#Representations).
+### Pairwise comparison & three-tier clustering (`compare`, `cluster`, `PlongPipeline`)
 
-### Stage 2: Smooth homology, codon deltas, and backbone weighting (`plong compact`)
-
-Rather than locking genes into rigid all-or-nothing orthogroups, `plong compact` builds a shared `PanPlasmids` database:
-
-- **Continuous protein homology:** identical coding DNA sequences and identical proteins are stored once across the cohort. Homologous proteins are connected in a sparse [BLOSUM62](https://en.wikipedia.org/wiki/BLOSUM) similarity matrix (down to 35% amino-acid identity over 70% alignment span by default), so borderline homologs are never severed by a hard clustering boundary and synonymous DNA drift never obscures related backbones.
-- **Lossless codon-level compression:** similar DNA alleles of a gene are stored as codon-by-codon deltas against shared keyframes, preserving every synonymous and non-synonymous nucleotide change for SNP and [dN/dS](https://en.wikipedia.org/wiki/Ka/Ks_ratio) calculations.
-- **Automatic backbone vs. cargo weighting:** without any external insertion-sequence database, plong scores each protein's **neighbor consistency** across the cohort—how often it sits between homologous left and right neighbors and how many copies appear per plasmid. Single-copy operational backbone genes (rep, par, tra) score near 1.0, while multi-copy mobile elements (IS26, recombinases, jumping resistance cassettes) drop toward 0.0.
-
-### Stage 3: Gene-order alignment and coding divergence (`plong compare`)
-
-`plong compare` screens candidate pairs sharing homologous genes, then aligns each pair's circular gene graphs across both strands using a sparse [Frank-Wolfe](https://en.wikipedia.org/wiki/Frank%E2%80%93Wolfe_algorithm) [quadratic assignment](https://en.wikipedia.org/wiki/Quadratic_assignment_problem) solver. Because the three bidirected gene-orientation channels (codirectional, convergent, divergent) are invariant to circular rotation and reverse complementation, plasmids align without a shared origin or external integer-programming solver. Each pair receives separate biological metrics:
+`plong compare` screens candidate pairs sharing homologous genes inside a `PanPlasmids` database, then aligns each pair's circular gene-order graphs across both strands using a sparse [Frank-Wolfe](https://en.wikipedia.org/wiki/Frank%E2%80%93Wolfe_algorithm) [quadratic assignment](https://en.wikipedia.org/wiki/Quadratic_assignment_problem) solver into `PlasmidComparisons` (`comparisons.bacz`). Because the three bidirected gene-orientation channels (codirectional, convergent, divergent) are invariant to circular rotation and reverse complementation, plasmids align without a shared origin or external integer-programming solver. Each pair receives separate biological metrics:
 
 - **Backbone similarity:** symmetric overlap of conserved operational genes.
 - **One-way containment:** fraction of the smaller plasmid's backbone contained in the larger one, exposing partial fragments and cointegrates.
@@ -153,9 +148,7 @@ Rather than locking genes into rigid all-or-nothing orthogroups, `plong compact`
 - **Structural rearrangements:** counts of strand inversions and inserted or deleted gene blocks.
 - **Coding divergence:** exact coding SNPs, non-synonymous rate (dN), synonymous rate (dS), and coding ANI across aligned alleles.
 
-### Stage 4: Three-tier clustering and structural roles (`plong cluster`)
-
-`plong cluster` partitions plasmids into three nested tiers using [Constant Potts Model](https://en.wikipedia.org/wiki/Potts_model) [Leiden](https://en.wikipedia.org/wiki/Leiden_algorithm) clustering, which guarantees a minimum average internal similarity regardless of cohort size:
+`plong cluster` partitions pairwise comparisons into three nested tiers (`PlasmidClusters`, `clusters.bacz`) using [Constant Potts Model](https://en.wikipedia.org/wiki/Potts_model) [Leiden](https://en.wikipedia.org/wiki/Leiden_algorithm) clustering, which guarantees a minimum average internal similarity regardless of cohort size:
 
 - **Communities:** broad plasmid families sharing the same operational backbone (default >= 30% symmetric backbone similarity).
 - **Structural subtypes:** plasmids within a community preserving gene order (default >= 80% synteny-weighted similarity and at most 1 strand inversion).
@@ -167,11 +160,10 @@ Problematic structures are labelled explicitly instead of chaining unrelated gro
 - **Cointegrates:** fused molecules containing two or more distinct plasmid backbones are flagged instead of merging their parent lineages.
 - **Hubs:** small mobile circles contained inside two or more unrelated communities are flagged and prevented from bridging them.
 
-### Search, tabular export, and interactive graphs (`search`, `tsv`, `viz`)
+### Tabular export & interactive WebGL visualization (`tsv`, `viz`)
 
-- `plong search` compares query contigs or Stage-0 assemblies against an existing Stage-2 `.bacz` database without rebuilding it, separating genuine plasmid matches from chromosomal contigs carrying a single transposon and optionally appending matched plasmids to the database.
 - `plong tsv` streams any `.bacz` archive (`Assemblies`, `Genomes`, `PanPlasmids`, `PanPriors`, `PlasmidComparisons`, `PlasmidClusters`, or `SearchHits`) directly to TSV (plain or `.gz`/`.bz2`/`.xz`/`.zst`) or stdout.
-- `plong viz` exports [Apache Arrow](https://arrow.apache.org/) / [Parquet](https://parquet.apache.org/) tables or launches an interactive [Cosmograph](https://cosmograph.app/) [WebGL](https://en.wikipedia.org/wiki/WebGL) viewer for any `.bacz` stage or `.gfa` graph, with pan-gene networks, unitig overlap graphs, plasmid rings, bipartite backbone-vs-cargo constellations, and click-to-copy AA/DNA sequences.
+- `plong viz` exports [Apache Arrow](https://arrow.apache.org/) / [Parquet](https://parquet.apache.org/) tables or launches an interactive [Cosmograph](https://cosmograph.app/) [WebGL](https://en.wikipedia.org/wiki/WebGL) viewer for any supported `.bacz` archive or `.gfa` graph, with pan-gene networks, unitig overlap graphs, plasmid rings, bipartite backbone-vs-cargo constellations, and click-to-copy AA/DNA sequences.
 
 ## Comparison with pling, MOB-suite, and mge-cluster
 
@@ -210,13 +202,13 @@ On Apple Silicon, plong runs the full addenbrookes pipeline (`extract` -> `compa
 
 ## Assumptions and Caveats
 
-- **Circular vs. linear sequences:** by default (`--topology auto`), FASTA headers are checked for circular/linear tags and untagged records are treated conservatively as linear; override with `-t circular` or `-t linear`. For linear plasmids or fragmented draft bins, use `-t linear`, group multi-contig bins with `--per-file`, or screen contigs against a complete Stage-2 database with `plong search`.
+- **Circular vs. linear sequences:** by default (`--topology auto`), FASTA headers are checked for circular/linear tags and untagged records are treated conservatively as linear; override with `-t circular` or `-t linear`. For linear plasmids or fragmented draft bins, use `-t linear`, group multi-contig bins with `--per-file`, or screen contigs against a complete `PanPlasmids` database with `plong search`.
 - **Zero-ORF sequences:** small cryptic sequences with no predicted open reading frames carry no gene-order signal and remain isolated singletons.
-- **Beyond plasmids:** because no clustering stage depends on plasmid-specific marker libraries, plong works equally well on phages, integrative elements, and whole bacterial chromosomes.
+- **Beyond plasmids:** because no clustering step depends on plasmid-specific marker libraries, plong works equally well on phages, integrative elements, and whole bacterial chromosomes.
 
 ## Where to Go Next
 
-- **[Architecture](https://tomdstanton.github.io/plong/architecture/):** how plong's stage containers, gene-order matching, codon deltas, and `.bacz` streaming fit together under the hood.
+- **[Architecture](https://tomdstanton.github.io/plong/architecture/):** how plong's domain containers, gene-order matching, codon deltas, and `.bacz` streaming fit together under the hood.
 - **[Benchmarks](https://tomdstanton.github.io/plong/benchmarks/):** interactive runtime, scaling, and clustering accuracy benchmarks against pling, MOB-suite, and mge-cluster.
 - **[CLI Usage](https://tomdstanton.github.io/plong/cli/):** complete command-line flag reference and pipe examples powered by [pyclio](https://github.com/tomdstanton/clio).
 - **[Python API Reference](https://tomdstanton.github.io/plong/reference/):** auto-generated module documentation, equations, and examples.

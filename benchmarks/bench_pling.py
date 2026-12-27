@@ -107,11 +107,11 @@ class PsdPairs(Batch[PsdPair]):
     same_subtypes: Types.BoolArray = field(default_factory=lambda: Types.EMPTY_BOOL)
 
 
-class StageTiming(View["StageTimings"]):
-    """Cursor view of per-stage runtime and peak memory for one dataset."""
+class StepTiming(View["StepTimings"]):
+    """Cursor view of per-step runtime and peak memory for one dataset."""
 
     __slots__ = ()
-    _batch: StageTimings
+    _batch: StepTimings
     dataset: Column[str] = Column("datasets", lambda v: bytes(v).decode("utf-8", errors="replace"))
     n_plasmids: Column[int] = Column("n_plasmids", int)
     extract_s: Column[float] = Column("extract_s", float)
@@ -122,8 +122,8 @@ class StageTiming(View["StageTimings"]):
     peak_rss_mb: Column[float] = Column("peak_rss_mb", float)
 
 
-class StageTimings(Batch[StageTiming]):
-    """SoA batch of per-stage runtimes and peak memory across benchmarked datasets."""
+class StepTimings(Batch[StepTiming]):
+    """SoA batch of per-step runtimes and peak memory across benchmarked datasets."""
 
     datasets: Types.BytesArray = field(default_factory=lambda: Types.EMPTY_BYTES)
     n_plasmids: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
@@ -164,7 +164,7 @@ class BenchmarkReport(Struct):
     community_rfs: Types.Float64Array
     psd_pairs: PsdPairs
     russian_doll: RussianDollSummary
-    timings: StageTimings
+    timings: StepTimings
 
 
 @final
@@ -386,7 +386,7 @@ class PlingDatasets:
 
 @final
 class CoreGenomeEval:
-    """Compute per-cluster median core gene fraction (%) from Stage-2 PanPlasmids."""
+    """Compute per-cluster median core gene fraction (%) from PanPlasmids."""
 
     @staticmethod
     def summarize_many(
@@ -566,16 +566,16 @@ class PlingBenchmarkSuite:
         cls,
         dataset_name: str,
         inputs: Path | Sequence[Path],
-    ) -> tuple[PanPlasmids, PlasmidComparisons, PlasmidClusters, StageTimings]:
-        """Run extract, compact, compare, and cluster step-by-step and record stage timings."""
+    ) -> tuple[PanPlasmids, PlasmidComparisons, PlasmidClusters, StepTimings]:
+        """Run extract, compact, compare, and cluster step-by-step and record step timings."""
         t_start = time.perf_counter()
 
         t0 = time.perf_counter()
-        stage1 = Extractor()(Archive.read_fasta(inputs))
+        genomes = Extractor()(Archive.read_fasta(inputs))
         extract_s = time.perf_counter() - t0
 
         t0 = time.perf_counter()
-        pan = Compactor()(stage1)
+        pan = Compactor()(genomes)
         compact_s = time.perf_counter() - t0
 
         t0 = time.perf_counter()
@@ -586,7 +586,7 @@ class PlingBenchmarkSuite:
         clusters = Clusterer()(cmp)
         cluster_s = time.perf_counter() - t0
 
-        timing = StageTimings(
+        timing = StepTimings(
             datasets=np.array([dataset_name.encode("utf-8")], dtype="S"),
             n_plasmids=np.array([clusters.num_plasmids], dtype=np.uint32),
             extract_s=np.array([extract_s], dtype=np.float64),
@@ -655,7 +655,7 @@ class PlingBenchmarkSuite:
         )
 
     @classmethod
-    def eval_russian_doll(cls, *, fetch_figshare: bool = False) -> tuple[RussianDollSummary, StageTimings]:
+    def eval_russian_doll(cls, *, fetch_figshare: bool = False) -> tuple[RussianDollSummary, StepTimings]:
         """Run plong on russian_doll (62 plasmids) and PSD_D (6 plasmids)."""
         rd_paths = PlingDatasets.read_fasta_manifest("fastas/russian_doll.txt")
         psd_d_paths = PlingDatasets.read_fasta_manifest("fastas/PSD_D.txt")
@@ -772,7 +772,7 @@ class PlingBenchmarkSuite:
         psd_pairs = cls.eval_psd_pairs(("PSD_A", "PSD_B", "PSD_C"))
         rd_res, rd_rt = cls.eval_russian_doll(fetch_figshare=fetch_figshare)
 
-        timing_parts: list[StageTimings] = [rd_rt, adden_rt]
+        timing_parts: list[StepTimings] = [rd_rt, adden_rt]
         for size, enabled in ((300, runtime_300), (1500, runtime_1500)):
             if not enabled:
                 continue
@@ -780,7 +780,7 @@ class PlingBenchmarkSuite:
                 fa_path = PlingDatasets.ensure_runtime_fasta(cohort, size)
                 _, _, _, rt = cls.run_pipeline_timed(f"{cohort}_{size}", fa_path)
                 timing_parts.append(rt)
-        timings = timing_parts[0] if len(timing_parts) == 1 else StageTimings.concat(timing_parts)
+        timings = timing_parts[0] if len(timing_parts) == 1 else StepTimings.concat(timing_parts)
 
         return BenchmarkReport(
             python_version=f"Python {platform.python_version()} ({platform.python_implementation()})",
@@ -800,20 +800,20 @@ class PlingBenchmarkSuite:
             writer.writerows(rows)
 
     @staticmethod
-    def _load_pytest_stage_stats(path: Path) -> dict[tuple[str, str], tuple[float, float]]:
+    def _load_pytest_step_stats(path: Path) -> dict[tuple[str, str], tuple[float, float]]:
         if not path.is_file():
             return {}
         payload = json.loads(path.read_text(encoding="utf-8"))
         out: dict[tuple[str, str], tuple[float, float]] = {}
         for entry in payload.get("benchmarks", ()):
-            if entry.get("group") != "stages":
+            if entry.get("group") != "steps":
                 continue
             extra = entry.get("extra_info", {})
             stats = entry.get("stats", {})
             dataset = str(extra.get("dataset", ""))
-            stage = str(extra.get("stage", ""))
-            if dataset and stage and "median" in stats:
-                out[(dataset, stage)] = (float(stats["median"]), float(stats.get("iqr", 0.0)))
+            step = str(extra.get("step", ""))
+            if dataset and step and "median" in stats:
+                out[(dataset, step)] = (float(stats["median"]), float(stats.get("iqr", 0.0)))
         return out
 
     @classmethod
@@ -916,8 +916,8 @@ class PlingBenchmarkSuite:
             psd_rows,
         )
 
-        bench_stats = cls._load_pytest_stage_stats(assets_dir / "pytest_benchmark.json")
-        stage_rows: list[tuple[str, ...]] = []
+        bench_stats = cls._load_pytest_step_stats(assets_dir / "pytest_benchmark.json")
+        step_rows: list[tuple[str, ...]] = []
         for r in report.timings:
             ds_key = r.dataset.split(" ", 1)[0]
             if (ds_key, "end_to_end") in bench_stats:
@@ -934,7 +934,7 @@ class PlingBenchmarkSuite:
                 clu_ms = r.cluster_s * 1000.0
                 e2e_s = r.total_s
                 iqr_cell = "—"
-            stage_rows.append(
+            step_rows.append(
                 (
                     f"{r.dataset}",
                     f"{r.n_plasmids}",
@@ -948,7 +948,7 @@ class PlingBenchmarkSuite:
                 )
             )
         cls._write_csv(
-            assets_dir / "stage_summary.csv",
+            assets_dir / "step_summary.csv",
             (
                 "Dataset",
                 "Plasmids",
@@ -960,7 +960,7 @@ class PlingBenchmarkSuite:
                 "End-to-End IQR (s)",
                 "Peak RSS (MB)",
             ),
-            stage_rows,
+            step_rows,
         )
 
     @staticmethod

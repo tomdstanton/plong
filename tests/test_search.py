@@ -14,7 +14,7 @@ from baclib.seq.orf import Orfs
 from plong.cli import App
 from plong.compact import Compactor, PanPlasmids
 from plong.compare import Comparator
-from plong.io import Archive, StageEvent
+from plong.io import Archive, StepEvent
 from plong.pipeline import PlongPipeline
 from plong.search import Searcher, SearchHitFlags, SearchHits
 from plong.tables import GraphTables
@@ -143,11 +143,12 @@ class TestSearchEngine:
 
     def test_mixed_contigs_plasmid_vs_mobile_chromosome(self, tmp_path: Path) -> None:
         db_pan, q_genomes = _SynthBuilder.make_cohort()
-        stages: list[StageEvent] = []
-        hits = Searcher()(q_genomes, db_pan, on_stage=stages.append)
+        steps: list[StepEvent] = []
+        with StepEvent.listen(steps.append):
+            hits = Searcher()(q_genomes, db_pan)
 
         assert hits.num_targets == 3
-        assert {ev.stage for ev in stages} >= {"ingest", "homology", "prefilter", "align", "decompose", "divergence"}
+        assert {ev.step for ev in steps} >= {"ingest", "homology", "prefilter", "align", "decompose", "divergence"}
         assert hits.plasmid_query_indices.tolist() == [0, 1]
         assert hits.mobile_only_query_indices.tolist() == [2]
         assert hits.hit_query_indices.tolist() == [0, 1, 2]
@@ -192,7 +193,7 @@ class TestSearchEngine:
 
     def test_bound_streaming_and_search_files_append_dump(self, tmp_path: Path) -> None:
         db_pan, q_genomes = _SynthBuilder.make_cohort()
-        db_path = tmp_path / "stage2.bacz"
+        db_path = tmp_path / "pan.bacz"
         q_path = tmp_path / "queries.bacz"
         db_pan.save(db_path)
         BatchStore.from_batch(q_path, q_genomes, row_group_size=2).close()
@@ -209,9 +210,9 @@ class TestSearchEngine:
         assert streamed.mobile_only_query_indices.tolist() == [2]
 
         # search_files dump_queries + append_db + in_place + duplicate policies
-        matched_dump = tmp_path / "matched_stage1.bacz"
-        all_dump = tmp_path / "all_stage1.bacz"
-        new_db_path = tmp_path / "stage2_extended.bacz"
+        matched_dump = tmp_path / "matched_genomes.bacz"
+        all_dump = tmp_path / "all_genomes.bacz"
+        new_db_path = tmp_path / "pan_extended.bacz"
         hits_out = tmp_path / "hits1.bacz"
 
         m1 = PlongPipeline().search_files(
@@ -255,10 +256,10 @@ class TestSearchEngine:
                 on_duplicate="error",
             )
 
-        s3_path = tmp_path / "stage3.bacz"
-        Comparator()(db_pan).save(s3_path)
-        with pytest.raises(TypeError, match="Stage-2 PanPlasmids"):
-            PlongPipeline().search_files(s3_path, q_path, tmp_path / "bad.bacz", searcher=Searcher())
+        cmp_path = tmp_path / "comparisons.bacz"
+        Comparator()(db_pan).save(cmp_path)
+        with pytest.raises(TypeError, match="PanPlasmids"):
+            PlongPipeline().search_files(cmp_path, q_path, tmp_path / "bad.bacz", searcher=Searcher())
 
     def test_cli_search_streaming_and_viz_integration(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         db_pan, q_genomes = _SynthBuilder.make_cohort()
@@ -306,7 +307,7 @@ class TestSearchEngine:
 
         viz = Visualizer()
         insp = viz.inspect(hits_path)
-        assert insp.stage == "search" and insp.default_view == "hits"
+        assert insp.kind == "search" and insp.default_view == "hits"
         html_doc = viz.to_html(hits_path)
         assert "plasmid hit" in html_doc and "mobile hit" in html_doc
 

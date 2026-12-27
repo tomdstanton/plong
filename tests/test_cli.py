@@ -127,8 +127,8 @@ class TestPlongCli:
     ) -> None:
         fa1 = tmp_path / "cohort1.fna"
         CliFixtureBuilder.write_sample_fasta(fa1)
-        st1 = tmp_path / "stage1.bacz"
-        App.main(["extract", str(fa1), "-o", str(st1), "-t", "circular", "--json"])
+        g_bacz = tmp_path / "genomes.bacz"
+        App.main(["extract", str(fa1), "-o", str(g_bacz), "-t", "circular", "--json"])
         capsys.readouterr()
 
         with pytest.raises(SystemExit) as exc_info:
@@ -138,38 +138,38 @@ class TestPlongCli:
         assert "parameters" in schema_out or "properties" in json.dumps(schema_out)
 
         dry_out = tmp_path / "dry.bacz"
-        App.main(["compact", str(st1), "-o", str(dry_out), "--dry-run", "--json"])
+        App.main(["compact", str(g_bacz), "-o", str(dry_out), "--dry-run", "--json"])
         dry = json.loads(capsys.readouterr().out.strip())
         assert dry["ok"] is True
         assert not dry_out.exists()
 
-        st2_bacz = tmp_path / "stage2_from_bacz.bacz"
-        App.main(["compact", str(st1), "-o", str(st2_bacz), "--json"])
+        pan_from_bacz = tmp_path / "pan_from_bacz.bacz"
+        App.main(["compact", str(g_bacz), "-o", str(pan_from_bacz), "--json"])
         env_b = json.loads(capsys.readouterr().out.strip())
         assert env_b["ok"] is True
         assert env_b["result"]["n_plasmids"] == 2
         assert env_b["result"]["n_orfs"] == 4
         assert env_b["result"]["n_alleles"] == 2
-        assert st2_bacz.is_file()
+        assert pan_from_bacz.is_file()
 
-        st2_fa = tmp_path / "stage2_from_fa.bacz"
-        App.main(["compact", str(fa1), "-o", str(st2_fa), "-t", "circular", "--json"])
+        pan_from_fa = tmp_path / "pan_from_fa.bacz"
+        App.main(["compact", str(fa1), "-o", str(pan_from_fa), "-t", "circular", "--json"])
         env_f = json.loads(capsys.readouterr().out.strip())
         assert env_f["ok"] is True
-        assert PanPlasmids.load(st2_fa) == PanPlasmids.load(st2_bacz)
+        assert PanPlasmids.load(pan_from_fa) == PanPlasmids.load(pan_from_bacz)
 
         fa2 = tmp_path / "cohort2.fna"
         seq = CliFixtureBuilder._SPACER + CliFixtureBuilder._SD + CliFixtureBuilder._ORF_A + CliFixtureBuilder._SPACER
         fa2.write_bytes(b">plasmid_2\n" + seq + b"\n>plasmid_3\n" + seq + b"\n")
-        st2_inc = tmp_path / "stage2_inc.bacz"
+        pan_inc = tmp_path / "pan_inc.bacz"
         App.main(
             [
                 "compact",
                 str(fa2),
                 "-o",
-                str(st2_inc),
+                str(pan_inc),
                 "-b",
-                str(st2_bacz),
+                str(pan_from_bacz),
                 "--on-duplicate",
                 "skip",
                 "-t",
@@ -180,19 +180,19 @@ class TestPlongCli:
         env_inc = json.loads(capsys.readouterr().out.strip())
         assert env_inc["ok"] is True
         assert env_inc["result"]["n_plasmids"] == 3
-        assert PanPlasmids.load(st2_inc).names.tolist() == [b"plasmid_1", b"plasmid_2", b"plasmid_3"]
+        assert PanPlasmids.load(pan_inc).names.tolist() == [b"plasmid_1", b"plasmid_2", b"plasmid_3"]
 
-    def test_viz_cli_auto_detects_stage1_and_stage2(
+    def test_viz_cli_auto_detects_genomes_and_pan(
         self,
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         fa = tmp_path / "cohort.fna"
         CliFixtureBuilder.write_sample_fasta(fa)
-        st1 = tmp_path / "stage1.bacz"
-        st2 = tmp_path / "stage2.bacz"
-        App.main(["extract", str(fa), "-o", str(st1), "-t", "circular", "--json"])
-        App.main(["compact", str(st1), "-o", str(st2), "--json"])
+        g_bacz = tmp_path / "genomes.bacz"
+        pan_bacz = tmp_path / "pan.bacz"
+        App.main(["extract", str(fa), "-o", str(g_bacz), "-t", "circular", "--json"])
+        App.main(["compact", str(g_bacz), "-o", str(pan_bacz), "--json"])
         capsys.readouterr()
 
         with pytest.raises(SystemExit) as exc_info:
@@ -202,40 +202,40 @@ class TestPlongCli:
         assert "parameters" in schema_out or "properties" in json.dumps(schema_out)
 
         dry_html = tmp_path / "dry.html"
-        App.main(["viz", str(st1), "-o", str(dry_html), "--no-open", "--dry-run", "--json"])
+        App.main(["viz", str(g_bacz), "-o", str(dry_html), "--no-open", "--dry-run", "--json"])
         dry = json.loads(capsys.readouterr().out.strip())
         assert dry["ok"] is True
         assert not dry_html.exists()
 
-        s1_html = tmp_path / "s1.html"
+        g_html = tmp_path / "genomes.html"
         pq_dir = tmp_path / "parquet"
-        App.main(["viz", str(st1), "-o", str(s1_html), "--parquet-dir", str(pq_dir), "--no-open", "--json"])
+        App.main(["viz", str(g_bacz), "-o", str(g_html), "--parquet-dir", str(pq_dir), "--no-open", "--json"])
         env1 = json.loads(capsys.readouterr().out.strip())
         assert env1["ok"] is True
         res1 = env1["result"]
-        assert res1["detected_stage"] == "stage1"
+        assert res1["detected_kind"] == "genomes"
         assert res1["default_view"] == "plasmids"
         assert res1["views"] == ["plasmids", "pan"]
-        assert s1_html.is_file()
-        assert (pq_dir / "stage1_points.parquet").is_file()
-        assert (pq_dir / "stage1_links.parquet").is_file()
+        assert g_html.is_file()
+        assert (pq_dir / "genomes_points.parquet").is_file()
+        assert (pq_dir / "genomes_links.parquet").is_file()
 
-        s2_html = tmp_path / "s2.html"
-        App.main(["viz", str(st2), "-o", str(s2_html), "--no-open", "--json"])
+        pan_html = tmp_path / "pan.html"
+        App.main(["viz", str(pan_bacz), "-o", str(pan_html), "--no-open", "--json"])
         env2 = json.loads(capsys.readouterr().out.strip())
         assert env2["ok"] is True
         res2 = env2["result"]
-        assert res2["detected_stage"] == "stage2"
+        assert res2["detected_kind"] == "pan"
         assert res2["default_view"] == "pan"
         assert "collapsed" in res2["views"]
         assert "constellation" in res2["views"]
-        assert s2_html.is_file()
+        assert pan_html.is_file()
 
-    def test_compare_cli_and_stage3_viz(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_compare_cli_and_comparisons_clusters_viz(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         fa = tmp_path / "cohort.fna"
         CliFixtureBuilder.write_sample_fasta(fa)
-        st2 = tmp_path / "stage2.bacz"
-        App.main(["compact", str(fa), "-o", str(st2), "-t", "circular", "--json"])
+        pan_bacz = tmp_path / "pan.bacz"
+        App.main(["compact", str(fa), "-o", str(pan_bacz), "-t", "circular", "--json"])
         capsys.readouterr()
 
         with pytest.raises(SystemExit) as exc_info:
@@ -245,13 +245,13 @@ class TestPlongCli:
         assert "parameters" in schema_out or "properties" in json.dumps(schema_out)
 
         dry_bacz = tmp_path / "dry_cmp.bacz"
-        App.main(["compare", str(st2), "-o", str(dry_bacz), "--dry-run", "--json"])
+        App.main(["compare", str(pan_bacz), "-o", str(dry_bacz), "--dry-run", "--json"])
         dry = json.loads(capsys.readouterr().out.strip())
         assert dry["ok"] is True
         assert not dry_bacz.exists()
 
-        st3 = tmp_path / "stage3.bacz"
-        App.main(["compare", str(st2), "-o", str(st3), "--json"])
+        cmp_bacz = tmp_path / "comparisons.bacz"
+        App.main(["compare", str(pan_bacz), "-o", str(cmp_bacz), "--json"])
         env = json.loads(capsys.readouterr().out.strip())
         assert env["ok"] is True
         res = env["result"]
@@ -259,28 +259,28 @@ class TestPlongCli:
         assert res["n_pairs"] == 1
         assert res["n_identical_pairs"] == 1
         assert res["stored_alignments"] == 2
-        loaded = PlasmidComparisons.load(st3)
+        loaded = PlasmidComparisons.load(cmp_bacz)
         assert len(loaded) == 1
         assert loaded[0].decomp.backbone_sim == pytest.approx(1.0, abs=1e-4)
 
-        st3_q = tmp_path / "stage3_noaln.bacz"
-        App.main(["compare", str(st2), "-o", str(st3_q), "-q", "plasmid_1", "--no-alignments", "--json"])
+        cmp_q = tmp_path / "comparisons_noaln.bacz"
+        App.main(["compare", str(pan_bacz), "-o", str(cmp_q), "-q", "plasmid_1", "--no-alignments", "--json"])
         env_q = json.loads(capsys.readouterr().out.strip())
         assert env_q["ok"] is True
         assert env_q["result"]["n_pairs"] == 1
         assert env_q["result"]["stored_alignments"] == 0
 
-        s3_html = tmp_path / "s3.html"
-        App.main(["viz", str(st3), "-o", str(s3_html), "--no-open", "--json"])
+        cmp_html = tmp_path / "comparisons.html"
+        App.main(["viz", str(cmp_bacz), "-o", str(cmp_html), "--no-open", "--json"])
         env_v = json.loads(capsys.readouterr().out.strip())
         assert env_v["ok"] is True
-        assert env_v["result"]["detected_stage"] == "stage3"
+        assert env_v["result"]["detected_kind"] == "comparisons"
         assert env_v["result"]["default_view"] == "backbone"
         assert env_v["result"]["views"] == ["backbone", "cargo", "outbreak"]
-        assert s3_html.is_file()
+        assert cmp_html.is_file()
 
-        st4 = tmp_path / "stage4.bacz"
-        App.main(["cluster", str(st3), "-o", str(st4), "--json"])
+        cl_bacz = tmp_path / "clusters.bacz"
+        App.main(["cluster", str(cmp_bacz), "-o", str(cl_bacz), "--json"])
         env_c = json.loads(capsys.readouterr().out.strip())
         assert env_c["ok"] is True
         assert env_c["result"]["n_plasmids"] == 2
@@ -288,18 +288,27 @@ class TestPlongCli:
         assert env_c["result"]["n_subtypes"] == 1
         assert env_c["result"]["n_outbreaks"] == 1
         assert env_c["result"]["n_hubs"] == 0
-        assert len(PlasmidClusters.load(st4)) == 1
+        assert len(PlasmidClusters.load(cl_bacz)) == 1
 
         App.main(
-            ["cluster", str(st3), "-o", str(tmp_path / "dry4.bacz"), "--max-subtype-indels", "4", "--dry-run", "--json"]
+            [
+                "cluster",
+                str(cmp_bacz),
+                "-o",
+                str(tmp_path / "dry4.bacz"),
+                "--max-subtype-indels",
+                "4",
+                "--dry-run",
+                "--json",
+            ]
         )
         env_dry4 = json.loads(capsys.readouterr().out.strip())
         assert env_dry4["ok"] is True
 
-        s4_html = tmp_path / "s4.html"
-        App.main(["viz", str(st4), "-o", str(s4_html), "--no-open", "--json"])
+        cl_html = tmp_path / "clusters.html"
+        App.main(["viz", str(cl_bacz), "-o", str(cl_html), "--no-open", "--json"])
         env_v4 = json.loads(capsys.readouterr().out.strip())
         assert env_v4["ok"] is True
-        assert env_v4["result"]["detected_stage"] == "stage4"
+        assert env_v4["result"]["detected_kind"] == "clusters"
         assert env_v4["result"]["views"] == ["communities", "subtypes", "outbreaks"]
-        assert s4_html.is_file()
+        assert cl_html.is_file()

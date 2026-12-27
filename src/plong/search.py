@@ -1,7 +1,7 @@
 r"""Query-vs-database plasmid search ([`Searcher`][plong.search.Searcher] and [`SearchHits`][plong.search.SearchHits]).
 
-[`Searcher`][plong.search.Searcher] compares incoming Stage-1 [`Genomes`][baclib.seq.genome.Genomes]
-(for example draft assembly contigs or newly sequenced plasmids) against an existing Stage-2
+[`Searcher`][plong.search.Searcher] compares incoming gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes],
+for example draft assembly contigs or newly sequenced plasmids) against an existing pan-plasmid
 [`PanPlasmids`][plong.compact.PanPlasmids] reference database without rebuilding or modifying the
 database. Only query proteins absent from the database catalog are aligned against database
 proteins; exact matches reuse the database protein ID directly.
@@ -23,7 +23,7 @@ only a mobile cassette) are separated into
 [`SearchHits.mobile_only_query_indices`][plong.search.SearchHits.mobile_only_query_indices].
 
 Examples:
-    Search query contigs against a Stage-2 `PanPlasmids` reference database:
+    Search query contigs against a `PanPlasmids` pan-plasmid reference database:
 
     ```python
     from baclib.seq.gene import GeneFinder
@@ -65,7 +65,7 @@ from baclib.types import Types
 from plong.compact import Compactor, PanPlasmids
 from plong.compare import Comparator, Decomp, Decomps, Divergence, Divergences, PlasmidSummaries
 from plong.extract import Plasmids
-from plong.io import StageEvent
+from plong.io import StepEvent
 
 
 class SearchHitFlags(IntFlag):
@@ -192,7 +192,7 @@ class SearchHits(RaggedBatch[SearchHit]):
 
     @property
     def num_targets(self) -> int:
-        r"""Total number of plasmids in the searched Stage-2 database."""
+        r"""Total number of plasmids in the searched pan-plasmid database."""
         return len(self.targets)
 
     @property
@@ -287,7 +287,7 @@ class SearchHits(RaggedBatch[SearchHit]):
 
 
 class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
-    r"""Bipartite query search tool matching Stage-1 [`Genomes`][baclib.seq.genome.Genomes] against [`PanPlasmids`][plong.compact.PanPlasmids].
+    r"""Bipartite query search tool matching gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes]) against [`PanPlasmids`][plong.compact.PanPlasmids].
 
     Bind a fixed database with `.bind_targets(db_pan)` to chain after [`Extractor`][plong.extract.Extractor]
     or stream large FASTA files directly to disk with `.to_store(...)`.
@@ -707,17 +707,14 @@ class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
         targets: PanPlasmids,
         /,
         *,
-        on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> SearchHits:
-        r"""Search Stage-1 [`Genomes`][baclib.seq.genome.Genomes] (`queries`) against a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
+        r"""Search gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes]) against a [`PanPlasmids`][plong.compact.PanPlasmids] database.
 
         Args:
             queries: Query [`Genomes`][baclib.seq.genome.Genomes] batch.
-            targets: Reference Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
-            on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records after
-                each internal step.
-            on_progress: Optional callback receiving progress strings across stages and homology tiles.
+            targets: Reference [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database.
+            on_progress: Optional callback receiving progress strings across steps and homology tiles.
 
         Returns:
             Streamable [`SearchHits`][plong.search.SearchHits] table sorted by query index,
@@ -729,11 +726,11 @@ class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
         if not isinstance(queries, Genomes):
             raise TypeError(f"Searcher queries must be a Genomes batch, got {type(queries).__name__}.")
         if not isinstance(targets, PanPlasmids):
-            raise TypeError(f"Searcher targets must be a Stage-2 PanPlasmids batch, got {type(targets).__name__}.")
+            raise TypeError(f"Searcher targets must be a PanPlasmids batch, got {type(targets).__name__}.")
 
         t0 = time.perf_counter()
         if on_progress is not None:
-            on_progress("ingest · checking query plasmids against Stage-2 database...")
+            on_progress("ingest · checking query plasmids against pan-plasmid database...")
         query_genomes, db_pan = queries, targets
         m_q, m_db = len(query_genomes), len(db_pan)
 
@@ -743,8 +740,7 @@ class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
             else np.zeros(m_q, dtype=np.bool_)
         )
 
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "ingest",
             t0,
             {
@@ -810,8 +806,7 @@ class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
 
         q_bb_f64, q_cg_f64 = self._mass_vectors(query_genomes, q_act_cons)
 
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "homology",
             t0,
             {
@@ -827,7 +822,7 @@ class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
         cand_q, cand_t = self._prefilter_bipartite(
             query_genomes, q_prot_ids, q_prot_cons, db_pan, db_prot_cons, h_db_eff, h_q_to_db, u_novel
         )
-        StageEvent.emit(on_stage, "prefilter", t0, {"n_queries": m_q, "n_candidates": len(cand_q)})
+        StepEvent.emit("prefilter", t0, {"n_queries": m_q, "n_candidates": len(cand_q)})
         if len(cand_q) == 0:
             return SearchHits(targets=target_summaries)
 
@@ -855,7 +850,7 @@ class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
         cand_q, cand_t, q_nodes, t_nodes, offsets, lengths = Comparator._compact_matchings(
             matchings, matchings.lengths >= np.int32(self.min_matched_genes)
         )
-        StageEvent.emit(on_stage, "align", t0, {"n_aligned_pairs": len(cand_q), "n_matched_orthologs": len(q_nodes)})
+        StepEvent.emit("align", t0, {"n_aligned_pairs": len(cand_q), "n_matched_orthologs": len(q_nodes)})
         if len(cand_q) == 0:
             return SearchHits(targets=target_summaries)
 
@@ -892,7 +887,7 @@ class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
             keep_s = best_score >= np.float32(self.min_similarity)
             if not bool(np.all(keep_s)):
                 if not bool(np.any(keep_s)):
-                    StageEvent.emit(on_stage, "decompose", t0, {"n_retained_hits": 0})
+                    StepEvent.emit("decompose", t0, {"n_retained_hits": 0})
                     return SearchHits(targets=target_summaries)
                 n_keep = keep_s[np.repeat(np.arange(len(lengths), dtype=np.int32), lengths)]
                 cand_q, cand_t, lengths = cand_q[keep_s], cand_t[keep_s], lengths[keep_s]
@@ -926,8 +921,7 @@ class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
             query_coverages, target_coverages = query_coverages[order], target_coverages[order]
             is_plasmid_hit = is_plasmid_hit[order]
 
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "decompose",
             t0,
             {
@@ -941,8 +935,7 @@ class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
             q_unique_dna, q_local_allele_ids, db_pan, gq, gt, lengths
         )
         is_ident = (lengths > 0) & (divergences.nt_diffs == 0) & (divergences.indel_bp == 0)
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "divergence",
             t0,
             {"n_unique_allele_pairs": n_unique_alleles, "n_identical_hits": int(np.count_nonzero(is_ident))},

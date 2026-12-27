@@ -1,7 +1,7 @@
-r"""Stage-1 gene calling and plasmid gene-order graph extraction ([`Extractor`][plong.extract.Extractor]).
+r"""Gene calling and plasmid gene-order graph extraction ([`Extractor`][plong.extract.Extractor]).
 
-Converts raw plasmid DNA sequences ([`Seqs`][baclib.seq.models.Seqs]) into a Stage-1
-[`Genomes`][baclib.seq.genome.Genomes] batch (aliased as `Plasmids`). Each plasmid record stores its
+Converts raw plasmid DNA sequences ([`Seqs`][baclib.seq.models.Seqs]) into gene-order graphs
+([`Genomes`][baclib.seq.genome.Genomes], aliased as `Plasmids`). Each plasmid record stores its
 predicted [open reading frames](https://en.wikipedia.org/wiki/Open_reading_frame) (ORFs), genomic
 coordinates, coding DNA sequences, and a graph linking neighboring genes along each contig (wrapping
 around the origin on circular replicons).
@@ -24,7 +24,7 @@ model when $|\mathrm{GC}(s) - \mathrm{GC}_{\text{model}}| \le 0.05$, and fall ba
 gene prediction (`meta=True`) otherwise.
 
 Examples:
-    Predict genes and build a circular Stage-1 plasmid graph batch:
+    Predict genes and build a circular gene-order graph batch:
 
     ```python
     from baclib.seq.gene import GeneFinder
@@ -45,7 +45,6 @@ Examples:
 
 import math
 import time
-from collections.abc import Callable
 from dataclasses import field
 from typing import Any, ClassVar
 
@@ -58,14 +57,14 @@ from baclib.seq.models import Seqs
 from baclib.struct import Batch
 from baclib.types import Types
 
-from plong.io import StageEvent
+from plong.io import StepEvent
 
 type Plasmid = Genome
 type Plasmids = Genomes
 
 
 class Extractor(Tool[Seqs, Genomes]):
-    r"""Stage-1 tool that predicts plasmid ORFs and builds per-plasmid gene-order graphs.
+    r"""Tool that predicts plasmid ORFs and builds per-plasmid gene-order graphs.
 
     Reads circular vs. linear topology from [FASTA](https://en.wikipedia.org/wiki/FASTA_format)
     headers (or an explicit override), runs [Prodigal](https://github.com/hyattpd/Prodigal)-style
@@ -391,9 +390,8 @@ class Extractor(Tool[Seqs, Genomes]):
         *,
         file_offsets: Types.UInt32Array | None = None,
         record_names: Types.BytesArray | None = None,
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> Plasmids:
-        r"""Predict open reading frames and compile `seqs` into a Stage-1 [`Genomes`][baclib.seq.genome.Genomes] batch.
+        r"""Predict open reading frames and compile `seqs` into gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes]).
 
         Args:
             seqs: Input nucleotide [`Seqs`][baclib.seq.models.Seqs] batch (use
@@ -401,11 +399,9 @@ class Extractor(Tool[Seqs, Genomes]):
             file_offsets: Optional contig boundary offsets when grouping multiple files under
                 `per_file=True`.
             record_names: Optional byte-string array overriding output plasmid names.
-            on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records after
-                each internal step.
 
         Returns:
-            Stage-1 [`Genomes`][baclib.seq.genome.Genomes] (`Plasmids`) batch containing one
+            [`Genomes`][baclib.seq.genome.Genomes] (`Plasmids`) batch containing one
             gene-order graph per plasmid (including 0-ORF plasmids).
 
         Raises:
@@ -421,8 +417,7 @@ class Extractor(Tool[Seqs, Genomes]):
         cleaned, contig_circ, rec_names, f_offs, rec_bps, rec_circ = self._prepare_records(
             seqs, file_offsets, record_names
         )
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "ingest",
             t0,
             {
@@ -438,8 +433,7 @@ class Extractor(Tool[Seqs, Genomes]):
 
         t0 = time.perf_counter()
         genes, n_trained, n_meta = self._predict_genes(cleaned, contig_circ)
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "genes",
             t0,
             {
@@ -461,8 +455,7 @@ class Extractor(Tool[Seqs, Genomes]):
             record_lengths_bp=rec_bps,
             record_circular=rec_circ,
         )
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "genomes",
             t0,
             {
@@ -478,10 +471,8 @@ class Extractor(Tool[Seqs, Genomes]):
         self,
         assemblies: Assemblies,
         /,
-        *,
-        on_stage: Callable[[StageEvent], None] | None = None,
     ) -> Plasmids:
-        r"""Predict ORFs across unitigs of `assemblies` and project into Stage-1 [`Genomes`][baclib.seq.genome.Genomes] across overlaps.
+        r"""Predict ORFs across unitigs of `assemblies` and project into [`Genomes`][baclib.seq.genome.Genomes] across overlaps.
 
         Uses [`Assemblies.to_genomes`][baclib.seq.assembly.Assemblies.to_genomes] to bridge adjacent
         genes across bidirected unitig overlap links in [Rust](https://www.rust-lang.org/),
@@ -491,10 +482,9 @@ class Extractor(Tool[Seqs, Genomes]):
         Args:
             assemblies: Input [`Assemblies`][baclib.seq.assembly.Assemblies] batch (from
                 `plong assemble` or [GFA](https://gfa-spec.github.io/GFA-spec/)).
-            on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records.
 
         Returns:
-            Stage-1 [`Genomes`][baclib.seq.genome.Genomes] (`Plasmids`) batch aligned 1-to-1 with
+            [`Genomes`][baclib.seq.genome.Genomes] (`Plasmids`) batch aligned 1-to-1 with
             `assemblies`.
         """
         if not isinstance(assemblies, Assemblies):
@@ -515,8 +505,7 @@ class Extractor(Tool[Seqs, Genomes]):
                 single_circ_node = (n_e - n_s == 1) and bool(act_circ[n_s])
                 single_circ_walk = len(a_i.paths) == 1 and bool(a_i.paths.is_circular[0])
                 rec_circ[i] = single_circ_node or single_circ_walk
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "ingest",
             t0,
             {
@@ -531,8 +520,7 @@ class Extractor(Tool[Seqs, Genomes]):
 
         t0 = time.perf_counter()
         genes, n_trained, n_meta = self._predict_genes(act_contigs, act_circ)
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "genes",
             t0,
             {
@@ -547,8 +535,7 @@ class Extractor(Tool[Seqs, Genomes]):
         genomes = assemblies.to_genomes(genes)
         if not np.array_equal(genomes.circular, rec_circ):
             genomes = genomes.replace(circular=rec_circ)
-        StageEvent.emit(
-            on_stage,
+        StepEvent.emit(
             "genomes",
             t0,
             {
