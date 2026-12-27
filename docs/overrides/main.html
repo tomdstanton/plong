@@ -1,2 +1,6 @@
 {% extends "base.html" %}
+{%- block extrahead -%}
+  {{ super() }}
+  <style>[data-md-color-scheme="slate"] img[src$="logo.svg"] { filter: invert(1); }</style>
+{%- endblock -%}
 {%- block announce -%}{%- include "announcement.html" ignore missing -%}{%- endblock -%}

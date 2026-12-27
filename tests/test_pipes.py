@@ -7,8 +7,12 @@ import sys
 from pathlib import Path
 
 import pytest
-from baclib.io.bacz import BaczCodec
+from baclib.io.auto import BioIO
+from baclib.io.codec import BaczCodec
+from baclib.io.store import BatchStore
 from baclib.io.zstd import SeekableZstd
+from baclib.seq.assembly import Assemblies
+from baclib.seq.models import Seqs
 
 from plong.cli import App
 from plong.compact import PanPlasmids
@@ -146,6 +150,9 @@ class TestPlongPipes:
         pan_path = tmp_path / "pan.bacz"
         App.main(["compact", str(fa_path), "-t", "circular", "-o", str(pan_path)])
         pan_obj = PanPlasmids.load(pan_path)
+        assert b"plasmid_1" in pan_obj and pan_obj[b"plasmid_1"].name == b"plasmid_1"
+        with BatchStore.open(pan_path, PanPlasmids) as pan_store:
+            assert b"plasmid_1" in pan_store and pan_store[b"plasmid_1"].name == b"plasmid_1"
         raw_uncomp_pan = BaczCodec.encode_bytes(pan_obj, compress=False)
         tsv_uncomp = _PipeFixture.run_piped(monkeypatch, ["tsv"], raw_uncomp_pan)
         assert tsv_uncomp.splitlines()[0].startswith(b"plasmid\tlength_bp\t")
@@ -269,3 +276,53 @@ class TestPlongPipes:
         # Non-BACZ stdin rejected cleanly by `plong tsv`
         with pytest.raises(ValueError, match="Expected a binary .bacz"):
             _PipeFixture.run_piped(monkeypatch, ["tsv"], b">not_a_bacz\nACGT\n")
+
+    def test_fetch_and_assemble_tty_guards_and_pipes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        fa = tmp_path / "plasmids.fna"
+        fa.write_bytes(_PipeFixture.sample_fasta_bytes())
+        pan_path = tmp_path / "pan.bacz"
+        App.main(["compact", str(fa), "-t", "circular", "-o", str(pan_path)])
+
+        seq = (
+            _PipeFixture._SPACER
+            + _PipeFixture._SD
+            + _PipeFixture._ORF_A
+            + _PipeFixture._SPACER
+            + _PipeFixture._SD
+            + _PipeFixture._ORF_B
+            + _PipeFixture._SPACER
+        )
+        gfa = tmp_path / "sample.gfa"
+        BioIO.write(gfa, Assemblies.from_seqs(Seqs.from_parts([b"u0"], [seq]), circular=[True]), fmt="gfa")
+
+        # TTY guards on fetch & assemble
+        for argv, in_tty, out_tty in (
+            (["fetch"], False, True),
+            (["assemble"], True, False),
+            (["assemble", str(gfa)], False, True),
+        ):
+            with pytest.raises(SystemExit) as exc:
+                _PipeFixture.run_piped(monkeypatch, argv, stdin_tty=in_tty, stdout_tty=out_tty)
+            assert exc.value.code == 2
+
+        # Standalone `--long <gfa> -o <file>` succeeds even when stdin & stdout are TTYs
+        asm_out = tmp_path / "standalone_long.bacz"
+        _PipeFixture.run_piped(
+            monkeypatch,
+            ["assemble", "--long", str(gfa), "-o", str(asm_out)],
+            stdin_tty=True,
+            stdout_tty=True,
+        )
+        assert asm_out.is_file() and len(Archive.load(asm_out)) == 1
+
+        # End-to-end pipe: `plong assemble <gfa> | plong search <pan.bacz> | plong tsv`
+        b_asm = _PipeFixture.run_piped(monkeypatch, ["assemble", str(gfa), "-d", str(pan_path)], b"")
+        b_hits = _PipeFixture.run_piped(
+            monkeypatch,
+            ["search", str(pan_path), "--min-prefilter-sim", "0.0", "--min-gain", "0.0"],
+            b_asm,
+        )
+        tsv_out = _PipeFixture.run_piped(monkeypatch, ["tsv", "-c", "query,target"], b_hits)
+        lines = tsv_out.decode().splitlines()
+        assert lines[0] == "query\ttarget"
+        assert len(lines) >= 2

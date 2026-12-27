@@ -6,7 +6,8 @@ nested levels stored in [`PlasmidClusters`][plong.cluster.PlasmidClusters]:
 
 1. **Backbone communities (Tier 1)**: clusters plasmids sharing similar backbones
    ($S_{\text{bb}} \ge \text{min\_backbone\_sim}$, excluding asymmetric containment pairs) by
-   maximizing the Constant Potts Model (CPM) Leiden objective at resolution $\gamma$:
+   maximizing the Constant [Potts model](https://en.wikipedia.org/wiki/Potts_model) (CPM)
+   [Leiden](https://en.wikipedia.org/wiki/Leiden_algorithm) objective at resolution $\gamma$:
 
    $$\mathcal{H}_{\text{CPM}} = \sum_{c} \left[\sum_{i < j \in c} w_{ij} - \gamma \binom{|c|}{2}\right]$$
 
@@ -16,7 +17,7 @@ nested levels stored in [`PlasmidClusters`][plong.cluster.PlasmidClusters]:
    tie-breaking on `length_bp`): small elements contained ($\ge 0.55$) inside $\ge 2$ mutually
    uncontained communities are marked `HUB`, single-parent partial contigs
    ($C_{\max} \ge \text{fragment\_containment}$) join their parent community as `FRAGMENT`, and
-   multi-backbone fusions ($\ge 2$ non-hub parent communities each contributing $\ge 20\%$ share)
+   multi-backbone fusions ($\ge 2$ non-hub parent communities each contributing at least 20% share)
    form isolated `COINTEGRATE` communities unless anchored to non-cointegrate peers with
    $S_{\text{bb}} \ge \text{min\_subtype\_sim}$.
 2. **Structural subtypes (Tier 2)**: subdivides each community using synteny-weighted similarity:
@@ -59,7 +60,7 @@ Examples:
 """
 
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import field
 from enum import IntFlag
 from typing import Any, ClassVar, Self, cast, overload
@@ -133,7 +134,7 @@ class PlasmidAssignment(View["PlasmidAssignments"]):
         community_id: 0-based Tier-1 backbone community ID.
         subtype_id: 0-based Tier-2 structural subtype ID (nested inside `community_id`).
         outbreak_id: 0-based Tier-3 outbreak clone ID (nested inside `subtype_id`).
-        parent_index: 0-based index of the parent plasmid for attached fragments, or `-1` if none.
+        parent_index: 0-based index of the parent plasmid for attached fragments, or -1 if none.
         flags: Active [`PlasmidClusterFlags`][plong.cluster.PlasmidClusterFlags] bitmask.
     """
 
@@ -152,11 +153,11 @@ class PlasmidAssignments(Batch[PlasmidAssignment]):
 
     Attributes:
         plasmids: Nested [`PlasmidSummaries`][plong.compare.PlasmidSummaries] cohort metadata.
-        community_ids: 0-based Tier-1 community ID per plasmid (`int32`).
-        subtype_ids: 0-based Tier-2 subtype ID per plasmid (`int32`).
-        outbreak_ids: 0-based Tier-3 outbreak clone ID per plasmid (`int32`).
-        parent_indices: 0-based parent plasmid index per plasmid, or `-1` when not a fragment (`int32`).
-        flags: Packed `uint8` [`PlasmidClusterFlags`][plong.cluster.PlasmidClusterFlags] bitmasks.
+        community_ids: 0-based Tier-1 community ID per plasmid.
+        subtype_ids: 0-based Tier-2 subtype ID per plasmid.
+        outbreak_ids: 0-based Tier-3 outbreak clone ID per plasmid.
+        parent_indices: 0-based parent plasmid index per plasmid, or -1 when not a fragment.
+        flags: Packed [`PlasmidClusterFlags`][plong.cluster.PlasmidClusterFlags] bitmasks.
     """
 
     plasmids: PlasmidSummaries = field(default_factory=PlasmidSummaries.empty)
@@ -205,18 +206,18 @@ class ClusterEdges(Batch[ClusterEdge]):
     r"""Compact plasmid similarity edge table stored inside Stage-4 archives for standalone export and visualization.
 
     Attributes:
-        sources: 0-based source plasmid indices (`uint32`).
-        targets: 0-based target plasmid indices (`uint32`).
-        matched_genes: Aligned homologous gene counts (`uint32`).
-        backbone_sims: Symmetric backbone similarities (`float32`).
-        containments: Maximum directional containments (`float32`).
-        cargo_sims: Collinear cargo similarities (`float32`).
-        synteny_sims: Collinear synteny fractions (`float32`).
-        inversions: Strand inversion counts (`uint32`).
-        nt_diffs: Coding nucleotide difference counts (`uint32`).
-        ds: Whole-plasmid synonymous substitution rates (`float32`).
-        anis: Coding nucleotide identities (`float32`).
-        edge_flags: Packed `uint8` [`PlasmidComparisonFlags`][plong.compare.PlasmidComparisonFlags] masks.
+        sources: 0-based source plasmid indices.
+        targets: 0-based target plasmid indices.
+        matched_genes: Aligned homologous gene counts.
+        backbone_sims: Symmetric backbone similarities.
+        containments: Maximum directional containments.
+        cargo_sims: Collinear cargo similarities.
+        synteny_sims: Collinear synteny fractions.
+        inversions: Strand inversion counts.
+        nt_diffs: Coding nucleotide difference counts.
+        ds: Whole-plasmid synonymous substitution rates.
+        anis: Coding nucleotide identities.
+        edge_flags: Packed [`PlasmidComparisonFlags`][plong.compare.PlasmidComparisonFlags] masks.
     """
 
     sources: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
@@ -269,7 +270,7 @@ class PlasmidCluster(Cluster):
         n_subtypes: Number of Tier-2 structural subtypes nested inside this community.
         n_outbreaks: Number of Tier-3 outbreak clones nested inside this community.
         mean_sim: Mean symmetric backbone similarity among non-asymmetric pairs inside the community
-            (`1.0` for singleton communities).
+            (1.0 for singleton communities).
         flags: Active [`CommunityFlags`][plong.cluster.CommunityFlags] bitmask.
     """
 
@@ -281,22 +282,22 @@ class PlasmidCluster(Cluster):
 
 
 class PlasmidClusters(Clusters):
-    r"""Stage-4 3-tier plasmid clustering database subclassing `baclib.math.clustering.Clusters`.
+    r"""Stage-4 3-tier plasmid clustering database subclassing [`Clusters`][baclib.math.clustering.Clusters].
 
     Each row is one Tier-1 backbone community ordered by descending member count, while shared
     `assignments` ([`PlasmidAssignments`][plong.cluster.PlasmidAssignments]) and `edges`
     ([`ClusterEdges`][plong.cluster.ClusterEdges]) provide per-plasmid 3-tier labels, on-demand
-    `subtypes` and `outbreaks` `Clusters` views, and standalone visualization/TSV export.
+    `subtypes` and `outbreaks` views, and standalone visualization and TSV export.
 
     Attributes:
-        representatives: 0-based medoid plasmid index for each community (`int32`).
-        members: Flat ragged array of 0-based member plasmid indices (`int32`).
-        offsets: Start offset of each community in `members` (`int32`).
-        lengths: Number of plasmids in each community (`int32`).
-        n_subtypes: Count of Tier-2 subtypes inside each community (`uint32`).
-        n_outbreaks: Count of Tier-3 outbreak clones inside each community (`uint32`).
-        mean_sims: Mean internal backbone similarity per community (`float32`).
-        flags: Packed `uint8` [`CommunityFlags`][plong.cluster.CommunityFlags] per community.
+        representatives: 0-based medoid plasmid index for each community.
+        members: Flat ragged array of 0-based member plasmid indices.
+        offsets: Start offset of each community in `members`.
+        lengths: Number of plasmids in each community.
+        n_subtypes: Count of Tier-2 subtypes inside each community.
+        n_outbreaks: Count of Tier-3 outbreak clones inside each community.
+        mean_sims: Mean internal backbone similarity per community.
+        flags: Packed [`CommunityFlags`][plong.cluster.CommunityFlags] per community.
         assignments: Shared per-plasmid [`PlasmidAssignments`][plong.cluster.PlasmidAssignments] table.
         edges: Shared [`ClusterEdges`][plong.cluster.ClusterEdges] similarity graph.
     """
@@ -317,31 +318,29 @@ class PlasmidClusters(Clusters):
     edges: ClusterEdges = field(default_factory=ClusterEdges.empty)
 
     @overload
-    def __getitem__(self, item: int | np.integer[Any]) -> PlasmidCluster: ...
+    def __getitem__(self, item: int | np.integer[Any] | bytes | np.bytes_) -> PlasmidCluster: ...
 
     @overload
-    def __getitem__(self, item: slice | np.ndarray[tuple[int], Any] | list[Any]) -> Self: ...
+    def __getitem__(self, item: slice | np.ndarray[Any, Any] | Sequence[Any]) -> Self: ...
 
     @overload
     def __getitem__(
-        self, item: int | np.integer[Any] | slice | np.ndarray[tuple[int], Any] | list[Any]
+        self, item: int | np.integer[Any] | bytes | np.bytes_ | slice | np.ndarray[Any, Any] | Sequence[Any]
     ) -> PlasmidCluster | Self: ...
 
     def __getitem__(
-        self, item: int | np.integer[Any] | slice | np.ndarray[tuple[int], Any] | list[Any]
+        self, item: int | np.integer[Any] | bytes | np.bytes_ | slice | np.ndarray[Any, Any] | Sequence[Any]
     ) -> PlasmidCluster | Self:
         r"""Select one [`PlasmidCluster`][plong.cluster.PlasmidCluster] community or a sliced batch.
 
         Args:
-            item: Integer community index, slice, boolean mask, or index array.
+            item: Integer community index, slice, boolean mask, or index sequence/array.
 
         Returns:
             A [`PlasmidCluster`][plong.cluster.PlasmidCluster] cursor for integer indices, or a
             sliced [`PlasmidClusters`][plong.cluster.PlasmidClusters] batch otherwise.
         """
-        if isinstance(item, (int, np.integer)):
-            return cast(PlasmidCluster, self._get_view(self._resolve_index(item)))
-        return self._get_slice(item)
+        return cast(PlasmidCluster | Self, super().__getitem__(item))
 
     def __iter__(self) -> Iterator[PlasmidCluster]:
         r"""Yield each Tier-1 backbone community in descending-size order."""
@@ -392,14 +391,14 @@ class PlasmidClusters(Clusters):
 
     @property
     def subtypes(self) -> Clusters:
-        r"""Materialize Tier-2 Structural Subtypes as a `baclib.math.clustering.Clusters` batch in $O(M)$."""
+        r"""Materialize Tier-2 structural subtypes as a [`Clusters`][baclib.math.clustering.Clusters] batch in $O(M)$."""
         return self._bucket_clusters(
             self.assignments.subtype_ids, self.assignments.flags, PlasmidClusterFlags.SUBTYPE_REP
         )
 
     @property
     def outbreaks(self) -> Clusters:
-        r"""Materialize Tier-3 Outbreak Clones as a `baclib.math.clustering.Clusters` batch in $O(M)$."""
+        r"""Materialize Tier-3 outbreak clones as a [`Clusters`][baclib.math.clustering.Clusters] batch in $O(M)$."""
         return self._bucket_clusters(
             self.assignments.outbreak_ids, self.assignments.flags, PlasmidClusterFlags.OUTBREAK_REP
         )
@@ -408,7 +407,8 @@ class PlasmidClusters(Clusters):
 class Clusterer(Tool[PlasmidComparisons, PlasmidClusters]):
     r"""Stage-4 tool partitioning [`PlasmidComparisons`][plong.compare.PlasmidComparisons] into 3 nested tiers.
 
-    Runs weighted Constant Potts Model (CPM) Leiden clustering across backbone communities,
+    Runs weighted Constant [Potts model](https://en.wikipedia.org/wiki/Potts_model) (CPM)
+    [Leiden](https://en.wikipedia.org/wiki/Leiden_algorithm) clustering across backbone communities,
     structural subtypes, and SNP-bounded outbreak clones, with asymmetric post-resolution for
     partial fragments, multi-backbone cointegrates, and mobile hubs.
 
@@ -431,7 +431,15 @@ class Clusterer(Tool[PlasmidComparisons, PlasmidClusters]):
             outbreak clone (`None` disables $d_S$ gating).
         outbreak_resolution: CPM density resolution $\gamma \in (0, 1]$ on SNP-decay weights for
             Tier-3 outbreak clones.
-        seed: Random seed passed to `baclib.graph.clustering.LeidenClusterer` for reproducible runs.
+        seed: Random seed passed to [`LeidenClusterer`][baclib.graph.clustering.LeidenClusterer] for
+            reproducible runs.
+
+    References:
+        - Traag, V. A., Waltman, L., & van Eck, N. J. (2019). From Louvain to Leiden: guaranteeing
+          well-connected communities. *Scientific Reports*, 9, 5233.
+        - Frolova, D., Lima, L., Roberts, L. W., Bohnenkämper, L., Rachtman, E., Mirarab, S., &
+          Iqbal, Z. (2024). Applying rearrangement distances to enable plasmid epidemiology with
+          pling. *Genome Biology*, 25, 255.
     """
 
     streamable: ClassVar[bool] = False
@@ -727,7 +735,7 @@ class Clusterer(Tool[PlasmidComparisons, PlasmidClusters]):
         Args:
             comparisons: Stage-3 [`PlasmidComparisons`][plong.compare.PlasmidComparisons] table.
             on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records after
-                `"communities"`, `"subtypes"`, and `"outbreaks"`.
+                each internal step.
 
         Returns:
             Stage-4 [`PlasmidClusters`][plong.cluster.PlasmidClusters] archive containing community

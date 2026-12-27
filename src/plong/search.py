@@ -1,16 +1,16 @@
 r"""Query-vs-database plasmid search ([`Searcher`][plong.search.Searcher] and [`SearchHits`][plong.search.SearchHits]).
 
-[`Searcher`][plong.search.Searcher] compares incoming Stage-1 `Genomes` (for example draft
-assembly contigs or newly sequenced plasmids) against an existing Stage-2
+[`Searcher`][plong.search.Searcher] compares incoming Stage-1 [`Genomes`][baclib.seq.genome.Genomes]
+(for example draft assembly contigs or newly sequenced plasmids) against an existing Stage-2
 [`PanPlasmids`][plong.compact.PanPlasmids] reference database without rebuilding or modifying the
 database. Only query proteins absent from the database catalog are aligned against database
 proteins; exact matches reuse the database protein ID directly.
 
-Unmatched novel query proteins are given neutral conservation weight $p_0$ (`prior_purity`,
-default `0.50`) rather than zero, so large chromosomal contigs carrying a single transposon keep
-their full backbone-mass denominator $M^{\text{bb}}_q$ instead of looking artificially covered.
-After bipartite screening and `SparseFAQ` gene-order alignment, each retained hit with $k$ aligned
-homologous genes receives directional gene coverages:
+Unmatched novel query proteins are given neutral conservation weight $p_0$ (`prior_purity`) rather
+than zero, so large chromosomal contigs carrying a single transposon keep their full backbone-mass
+denominator $M^{\text{bb}}_q$ instead of looking artificially covered. After bipartite screening and
+[`SparseFAQ`][baclib.graph.matching.SparseFAQ] gene-order alignment, each retained hit with $k$
+aligned homologous genes receives directional gene coverages:
 
 $$C_q = \frac{k}{\max(|V_q|, 1)}, \qquad C_t = \frac{k}{\max(|V_t|, 1)}$$
 
@@ -55,7 +55,6 @@ from typing import Any, ClassVar, Self
 
 import numpy as np
 from baclib.graph.matching import SparseFAQ
-from baclib.hashing import BytesIndex
 from baclib.math.sparse import CSRMatrix, PlusTimes
 from baclib.pipeline import Tool
 from baclib.seq.genome import GeneEdge, Genomes
@@ -139,7 +138,7 @@ class SearchHit(View["SearchHits"]):
         return self._batch.target_nodes[off : off + int(self._batch.lengths[self._index])]
 
     def __len__(self) -> int:
-        r"""Number of stored 1-to-1 aligned gene pairs (`0` if alignments were omitted)."""
+        r"""Number of stored 1-to-1 aligned gene pairs (0 if alignments were omitted)."""
         return int(self._batch.lengths[self._index])
 
 
@@ -150,22 +149,22 @@ class SearchHits(RaggedBatch[SearchHit]):
     be streamed chunk-by-chunk into a `.bacz` file with `.to_store(...)` in constant memory.
 
     Attributes:
-        query_indices: 0-based query contig indices (`uint32`).
-        target_indices: 0-based database plasmid indices into `targets` (`uint32`).
+        query_indices: 0-based query contig indices.
+        target_indices: 0-based database plasmid indices into `targets`.
         query_names: Per-hit query contig name bytes.
-        query_lengths_bp: Per-hit query contig lengths in base pairs (`int64`).
-        query_gene_counts: Per-hit query gene counts (`uint32`).
-        query_circular: Per-hit query circularity flags (`bool`).
-        matched_genes: Number of aligned homologous genes per hit (`uint32`).
-        query_coverages: Aligned fraction of query genes $C_q$ (`float32`).
-        target_coverages: Aligned fraction of target database plasmid genes $C_t$ (`float32`).
-        flags: Packed `uint8` [`SearchHitFlags`][plong.search.SearchHitFlags] bitmasks.
+        query_lengths_bp: Per-hit query contig lengths in base pairs.
+        query_gene_counts: Per-hit query gene counts.
+        query_circular: Per-hit query circularity flags.
+        matched_genes: Number of aligned homologous genes per hit.
+        query_coverages: Aligned fraction of query genes $C_q$.
+        target_coverages: Aligned fraction of target database plasmid genes $C_t$.
+        flags: Packed [`SearchHitFlags`][plong.search.SearchHitFlags] bitmasks.
         decomps: Nested [`Decomps`][plong.compare.Decomps] batch aligned with rows.
         divergences: Nested [`Divergences`][plong.compare.Divergences] batch aligned with rows.
-        query_nodes: Flat ragged array of local query gene indices (`int32`).
-        target_nodes: Flat ragged array of local target database gene indices (`int32`).
-        offsets: Row start offsets into `query_nodes` and `target_nodes` (`int32`).
-        lengths: Number of stored aligned gene pairs per row (`int32`).
+        query_nodes: Flat ragged array of local query gene indices.
+        target_nodes: Flat ragged array of local target database gene indices.
+        offsets: Row start offsets into `query_nodes` and `target_nodes`.
+        lengths: Number of stored aligned gene pairs per row.
         targets: Shared [`PlasmidSummaries`][plong.compare.PlasmidSummaries] of the searched database.
     """
 
@@ -246,11 +245,11 @@ class SearchHits(RaggedBatch[SearchHit]):
             n_queries: Total number of query contigs in the searched input batch.
 
         Returns:
-            1D `bool` array of length `n_queries`.
+            Boolean mask of length `n_queries`.
 
         Raises:
-            ValueError: If `n_queries < 0`.
-            IndexError: If any hit's `query_index` is `>= n_queries`.
+            ValueError: If `n_queries` is negative.
+            IndexError: If any hit's `query_index` is outside `range(n_queries)`.
         """
         if n_queries < 0:
             raise ValueError(f"n_queries must be >= 0, got {n_queries}.")
@@ -288,17 +287,17 @@ class SearchHits(RaggedBatch[SearchHit]):
 
 
 class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
-    r"""Bipartite query search tool matching Stage-1 `Genomes` against a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
+    r"""Bipartite query search tool matching Stage-1 [`Genomes`][baclib.seq.genome.Genomes] against [`PanPlasmids`][plong.compact.PanPlasmids].
 
     Bind a fixed database with `.bind_targets(db_pan)` to chain after [`Extractor`][plong.extract.Extractor]
     or stream large FASTA files directly to disk with `.to_store(...)`.
 
     Attributes:
-        min_aa_identity: Minimum amino-acid identity in `[0, 1]` when aligning novel query proteins
+        min_aa_identity: Minimum amino-acid identity in [0, 1] when aligning novel query proteins
             against the database protein catalog.
-        min_aa_coverage: Minimum bidirectional alignment span coverage in `[0, 1]`.
-        max_homologs: Maximum homologous database proteins kept per novel query protein (`0` disables cap).
-        keyframe_similarity: Minimum protein similarity in `[0, 1]` when encoding matched query DNA
+        min_aa_coverage: Minimum bidirectional alignment span coverage in [0, 1].
+        max_homologs: Maximum homologous database proteins kept per novel query protein (0 disables cap).
+        keyframe_similarity: Minimum protein similarity in [0, 1] when encoding matched query DNA
             alleles for codon divergence.
         prior_purity: Neutral conservation weight $p_0 \in [0, 1]$ assigned to unmatched novel query
             proteins so non-plasmid contigs keep real denominator mass.
@@ -306,19 +305,21 @@ class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
             [`SearchHitFlags.PLASMID_HIT`][plong.search.SearchHitFlags].
         min_plasmid_sim: Minimum $\max(S_{\text{bb}}, C_{\max}, C_q) \in [0, 1]$ required alongside
             `min_plasmid_coverage` to set `PLASMID_HIT`.
-        min_prefilter_sim: Minimum bipartite max-containment overlap in `[0, 1]` for candidate screening.
-        max_candidates: Maximum candidate database plasmids aligned per query (`0` disables cap).
+        min_prefilter_sim: Minimum bipartite max-containment overlap in [0, 1] for candidate screening.
+        max_candidates: Maximum candidate database plasmids aligned per query (0 disables cap).
         conservation_floor: Minimum effective conservation floor $c_{\text{floor}} \in [0, 1]$ during screening.
-        node_weight: Weight $\lambda_n \ge 0$ on gene similarity in `SparseFAQ`.
-        edge_weight: Weight $\lambda_e \ge 0$ on synteny adjacency preservation in `SparseFAQ`.
+        node_weight: Weight $\lambda_n \ge 0$ on gene similarity in [`SparseFAQ`][baclib.graph.matching.SparseFAQ].
+        edge_weight: Weight $\lambda_e \ge 0$ on synteny preservation in [`SparseFAQ`][baclib.graph.matching.SparseFAQ].
         min_gain: Minimum marginal `SparseFAQ` gain required to match an isolated gene pair.
-        max_iter: Maximum Frank–Wolfe iterations per pair in `SparseFAQ`.
+        max_iter: Maximum [Frank-Wolfe](https://en.wikipedia.org/wiki/Frank%E2%80%93Wolfe_algorithm) iterations per pair.
         tol: Convergence tolerance on relative objective change in `SparseFAQ`.
         min_similarity: Minimum post-alignment $\max(S_{\text{bb}}, C_{\max}, S_{\text{cg}}, C_q, C_t)$
             required to retain a hit.
         min_matched_genes: Minimum aligned homologous gene pairs required to retain a hit.
-        kappa: Kimura transition/transversion rate ratio for Modified Nei–Gojobori (`None` estimates empirically).
-        jukes_cantor: Whether to apply Jukes–Cantor multiple-hit correction to $d_N$ and $d_S$.
+        kappa: [Kimura two-parameter](https://en.wikipedia.org/wiki/Models_of_DNA_evolution#K80_model_(Kimura_1980))
+            transition/transversion ratio for Modified Nei-Gojobori (`None` estimates empirically).
+        jukes_cantor: Whether to apply [Jukes-Cantor](https://en.wikipedia.org/wiki/Models_of_DNA_evolution#JC69_model_(Jukes_and_Cantor_1969))
+            multiple-hit correction to $d_N$ and $d_S$.
         store_alignments: Whether to persist ragged 1-to-1 `(query_nodes, target_nodes)` index arrays.
     """
 
@@ -709,13 +710,13 @@ class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
         on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> SearchHits:
-        r"""Search Stage-1 `Genomes` (`queries`) against a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
+        r"""Search Stage-1 [`Genomes`][baclib.seq.genome.Genomes] (`queries`) against a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
 
         Args:
-            queries: Query `baclib.seq.genome.Genomes` batch.
+            queries: Query [`Genomes`][baclib.seq.genome.Genomes] batch.
             targets: Reference Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
             on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records after
-                `"ingest"`, `"homology"`, `"prefilter"`, `"align"`, `"decompose"`, and `"divergence"`.
+                each internal step.
             on_progress: Optional callback receiving progress strings across stages and homology tiles.
 
         Returns:
@@ -736,10 +737,11 @@ class Searcher(Tool[tuple[Genomes, PanPlasmids], SearchHits]):
         query_genomes, db_pan = queries, targets
         m_q, m_db = len(query_genomes), len(db_pan)
 
-        already_in_db = np.zeros(m_q, dtype=np.bool_)
-        if m_q > 0 and m_db > 0:
-            db_name_idx = BytesIndex.build(db_pan.names)
-            already_in_db = np.array([bytes(nm) in db_name_idx for nm in query_genomes.names.tolist()], dtype=np.bool_)
+        already_in_db = (
+            db_pan.key_index().lookup_batch(query_genomes.names) >= 0
+            if (m_q > 0 and m_db > 0)
+            else np.zeros(m_q, dtype=np.bool_)
+        )
 
         StageEvent.emit(
             on_stage,

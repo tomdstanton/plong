@@ -72,7 +72,18 @@ class TestDocsCliUsage:
 
     def test_cli_markdown_reference_and_docs_tab(self) -> None:
         md = App.CLI.to_markdown()
-        for sub in ("extract", "compact", "compare", "cluster", "search", "tsv", "viz", "info"):
+        for sub in (
+            "fetch",
+            "assemble",
+            "extract",
+            "compact",
+            "compare",
+            "cluster",
+            "search",
+            "tsv",
+            "viz",
+            "info",
+        ):
             assert f"## `plong {sub}`" in md
         assert "PosixPath" not in md
         assert "WindowsPath" not in md

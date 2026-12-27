@@ -6,7 +6,9 @@ icon: lucide/terminal
 ---
 
 ```python exec="on" idprefix=""
+import re
+
 from plong.cli import App
 
-print(App.CLI.to_markdown())
+print(re.sub(r"\[(`[^`]+`)\]\[baclib\.[^\]]+\]", r"\1", App.CLI.to_markdown()))
 ```

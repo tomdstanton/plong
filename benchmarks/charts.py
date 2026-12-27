@@ -74,12 +74,15 @@ class BenchmarkCharts:
         cpu_brand = str(machine.get("cpu", {}).get("brand_raw", "")).strip()
         lines = [
             '!!! info "Run Environment"',
-            f"    - **Python**: `{summary['python_version']}`",
-            f"    - **Platform**: `{summary['platform']}`",
+            f"    - **Python:** {summary['python_version']}",
+            f"    - **Platform:** {summary['platform']}",
         ]
         if cpu_brand:
-            lines.append(f"    - **CPU**: `{cpu_brand}`")
-        lines.append("    - **Command**: `just bench` (`pytest-benchmark` + `benchmarks/bench_pling.py`)")
+            lines.append(f"    - **CPU:** {cpu_brand}")
+        lines.append(
+            "    - **Command:** `just bench` ([pytest-benchmark](https://pytest-benchmark.readthedocs.io/) "
+            "+ `benchmarks/bench_pling.py`)"
+        )
         return "\n".join(lines)
 
     @classmethod
@@ -87,11 +90,12 @@ class BenchmarkCharts:
         """Render the within-community structural vs ANI tree RF summary paragraph."""
         rf = cls._load_json("summary.json", assets_dir)["within_community_rf"]
         return (
-            f"Inside `plong`'s multi-member `addenbrookes` communities (`n = {rf['n_communities']}` "
-            "communities of size `4..50`), UPGMA trees built from Stage-3 structural distance "
-            "(`1 - S_struct`) vs nucleotide distance (`1 - ANI`) have a mean normalized unrooted "
-            f"Robinson-Foulds distance of `{rf['mean_rf']:.3f}` "
-            f"(median `{rf['median_rf']:.3f}`, range `{rf['min_rf']:.3f}`–`{rf['max_rf']:.3f}`)."
+            f"Inside plong's multi-member addenbrookes communities ($n = {rf['n_communities']}$ "
+            "communities of size 4–50), [UPGMA](https://en.wikipedia.org/wiki/UPGMA) trees built from Stage-3 "
+            "structural distance ($1 - S_{\\text{struct}}$) vs. [Average Nucleotide Identity](https://en.wikipedia.org/wiki/Average_nucleotide_identity) "
+            "distance ($1 - \\text{ANI}$) have a mean normalized unrooted "
+            f"[Robinson-Foulds](https://en.wikipedia.org/wiki/Robinson%E2%80%93Foulds_metric) distance of {rf['mean_rf']:.3f} "
+            f"(median {rf['median_rf']:.3f}, range {rf['min_rf']:.3f}–{rf['max_rf']:.3f})."
         )
 
     @classmethod
@@ -99,15 +103,15 @@ class BenchmarkCharts:
         """Render the russian_doll and PSD_D summary paragraph from committed summary.json."""
         rd = cls._load_json("summary.json", assets_dir)["russian_doll"]
         return (
-            f"`plong` clustered the `russian_doll` set (`{rd['n_plasmids']}` plasmids) in "
-            f"`{rd['elapsed_s']:.2f} s` into `{rd['n_communities']}` communities "
-            f"(largest `{rd['largest_community']}`), `{rd['n_subtypes']}` subtypes "
-            f"(largest `{rd['largest_subtype']}`), and `{rd['n_outbreaks']}` outbreak groups. "
-            f"The `18` plasmids in `figure_4.txt` span `{rd['fig4_communities']}` communities "
-            f"(`{rd['fig4_subtypes']}` subtypes), the `13` plasmids in `figure_5.txt` span "
-            f"`{rd['fig5_communities']}` communities (`{rd['fig5_subtypes']}` subtypes), and the "
-            f"`6`-plasmid `PSD_D` set splits into `{rd['psd_d_communities']}` communities "
-            f"(`{rd['psd_d_subtypes']}` subtypes)."
+            f"plong clustered the russian_doll set ({rd['n_plasmids']} plasmids) in "
+            f"{rd['elapsed_s']:.2f} s into {rd['n_communities']} communities "
+            f"(largest {rd['largest_community']}), {rd['n_subtypes']} subtypes "
+            f"(largest {rd['largest_subtype']}), and {rd['n_outbreaks']} outbreak groups. "
+            f"The 18 plasmids in `figure_4.txt` span {rd['fig4_communities']} communities "
+            f"({rd['fig4_subtypes']} subtypes), the 13 plasmids in `figure_5.txt` span "
+            f"{rd['fig5_communities']} communities ({rd['fig5_subtypes']} subtypes), and the "
+            f"6-plasmid PSD_D set splits into {rd['psd_d_communities']} communities "
+            f"({rd['psd_d_subtypes']} subtypes)."
         )
 
     @classmethod

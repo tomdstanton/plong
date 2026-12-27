@@ -7,7 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 from baclib.interval import Intervals, Strand
-from baclib.io.store import BatchStore, BatchWriter
+from baclib.io.bacz import BaczWriter
+from baclib.io.store import BatchStore
 from baclib.io.zstd import SeekableZstd
 from baclib.seq.gene import GeneFinder
 from baclib.seq.models import Seqs
@@ -220,7 +221,7 @@ class TestPlongTsvExportAndCli:
 
         # Multi-Row-Group SearchHits .bacz
         hits_path = tmp_path / "streamed_hits.bacz"
-        with BatchWriter(hits_path, SearchHits, row_group_size=4) as bw:
+        with BaczWriter(hits_path, SearchHits, row_group_size=4) as bw:
             bw.write(hits)
         with BatchStore.open(hits_path, SearchHits) as st:
             assert st.n_row_groups >= 2

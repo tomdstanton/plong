@@ -1,12 +1,15 @@
-r"""Flat node and link graph tables for Arrow export and visualization ([`GraphTables`][plong.tables.GraphTables]).
+r"""Flat node and link graph tables for [Apache Arrow](https://arrow.apache.org/) export and visualization ([`GraphTables`][plong.tables.GraphTables]).
 
-This module converts any `plong` stage archive (`Genomes`, [`PanPlasmids`][plong.compact.PanPlasmids],
-`QuotientGraphs`, [`PlasmidComparisons`][plong.compare.PlasmidComparisons],
+Converts any plong stage archive ([`Assemblies`][baclib.seq.assembly.Assemblies],
+[`Genomes`][baclib.seq.genome.Genomes], [`PanPlasmids`][plong.compact.PanPlasmids],
+[`QuotientGraphs`][baclib.graph.models.QuotientGraphs],
+[`PlasmidComparisons`][plong.compare.PlasmidComparisons],
 [`PlasmidClusters`][plong.cluster.PlasmidClusters], or [`SearchHits`][plong.search.SearchHits])
 into flat node and edge batches ([`PanPoints`][plong.tables.PanPoints] /
-[`PanLinks`][plong.tables.PanLinks] for gene-level graphs and
+[`PanLinks`][plong.tables.PanLinks] for gene-level and unitig graphs, and
 [`PlasmidPoints`][plong.tables.PlasmidPoints] / [`PlasmidLinks`][plong.tables.PlasmidLinks] for
-plasmid-level networks) without importing `pyarrow` or `cosmograph`.
+plasmid-level networks) without importing [PyArrow](https://arrow.apache.org/docs/python/) or
+[Cosmograph](https://cosmograph.app/).
 
 In bipartite `constellation` mode, plasmids connect to their protein groups with spoke weight
 $w(p, g) = \max(c_g, 0.10)$ and edge kind `"backbone"` when $c_g \ge 0.50$ or `"cargo"` when
@@ -41,6 +44,7 @@ from typing import Any, ClassVar, Literal, Never, final
 
 import numpy as np
 from baclib.graph.models import Edge, QuotientGraph, QuotientGraphs
+from baclib.seq.assembly import Assemblies, ContigEdge
 from baclib.seq.genome import Genomes
 from baclib.seq.models import Seqs
 from baclib.struct import Batch, Column, View
@@ -54,19 +58,7 @@ from plong.search import SearchHitFlags, SearchHits
 
 
 class PanPoint(View["PanPoints"]):
-    r"""Read-only cursor for one gene, protein, or plasmid-hub node in [`PanPoints`][plong.tables.PanPoints].
-
-    Attributes:
-        id: 0-based dense integer node ID.
-        label: UTF-8 node display label bytes.
-        plasmid_id: Source plasmid index (`-1` for shared protein or orthogroup nodes).
-        protein_id: Representative unique protein index (`0xFFFFFFFF` for plasmid hubs).
-        plasmid_count: Number of distinct plasmids carrying this node's protein/group.
-        copy_count: Total occurrences of this node's protein/group across the cohort.
-        multiplicity: Mean copies per plasmid (`copy_count / max(plasmid_count, 1)`).
-        conservation: Neighbor-consistency score $c_u \in [0, 1]$.
-        length_aa: Representative protein length in amino acids (`0` for plasmid hubs).
-    """
+    r"""Read-only cursor for one gene, protein, unitig, or plasmid-hub node in [`PanPoints`][plong.tables.PanPoints]."""
 
     __slots__ = ()
     _batch: PanPoints
@@ -82,19 +74,7 @@ class PanPoint(View["PanPoints"]):
 
 
 class PanPoints(Batch[PanPoint]):
-    r"""Columnar node table for Stage-1, Stage-2, and Quotient gene-level graphs.
-
-    Attributes:
-        ids: Dense 0-based node IDs (`uint32`).
-        labels: Fixed-width UTF-8 node labels.
-        plasmid_ids: Source plasmid indices (`int32`, `-1` for collapsed protein nodes).
-        protein_ids: Representative protein IDs (`uint32`).
-        plasmid_counts: Distinct plasmid counts per node (`uint32`).
-        copy_counts: Total occurrence counts per node (`uint32`).
-        multiplicities: Mean copy number per plasmid (`float32`).
-        conservations: Neighbor-consistency scores $c_u$ (`float32`).
-        lengths_aa: Amino-acid lengths (`uint32`).
-    """
+    r"""Columnar node table for Assembly, Stage-1, Stage-2, and Quotient node graphs."""
 
     ids: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
     labels: Types.BytesArray = field(default_factory=lambda: Types.EMPTY_BYTES)
@@ -108,15 +88,7 @@ class PanPoints(Batch[PanPoint]):
 
 
 class PanLink(View["PanLinks"]):
-    r"""Read-only cursor for one edge in [`PanLinks`][plong.tables.PanLinks].
-
-    Attributes:
-        source: 0-based source node index into [`PanPoints`][plong.tables.PanPoints].
-        target: 0-based target node index into [`PanPoints`][plong.tables.PanPoints].
-        weight: Numeric edge weight (edge multiplicity, BLOSUM62 score, or spoke weight).
-        kind: Edge category bytes (`b"synteny"`, `b"homology"`, `b"backbone"`, or `b"cargo"`).
-        orientation: Packed orientation code (`0`=codirectional, `1`=convergent, `2`=divergent, `255`=non-synteny).
-    """
+    r"""Read-only cursor for one edge in [`PanLinks`][plong.tables.PanLinks]."""
 
     __slots__ = ()
     _batch: PanLinks
@@ -128,15 +100,7 @@ class PanLink(View["PanLinks"]):
 
 
 class PanLinks(Batch[PanLink]):
-    r"""Columnar edge table paired with [`PanPoints`][plong.tables.PanPoints].
-
-    Attributes:
-        sources: Source node indices (`uint32`).
-        targets: Target node indices (`uint32`).
-        weights: Numeric edge weights (`float32`).
-        kinds: Fixed-width edge category labels (`synteny`, `homology`, `backbone`, `cargo`).
-        orientations: Orientation codes (`uint8`).
-    """
+    r"""Columnar edge table paired with [`PanPoints`][plong.tables.PanPoints]."""
 
     sources: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
     targets: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
@@ -146,21 +110,7 @@ class PanLinks(Batch[PanLink]):
 
 
 class PlasmidPoint(View["PlasmidPoints"]):
-    r"""Read-only cursor for one plasmid vertex in [`PlasmidPoints`][plong.tables.PlasmidPoints].
-
-    Attributes:
-        id: 0-based plasmid vertex ID.
-        label: Plasmid accession or query name bytes.
-        length_bp: Plasmid length in base pairs.
-        gene_count: Predicted gene count.
-        is_circular: Circularity indicator (`1` circular, `0` linear).
-        backbone_mass: Total backbone conservation mass $M^{\text{bb}}_p$.
-        degree: Number of incident edges in the current view.
-        community_id: Tier-1 community ID (`-1` when not clustered, or query/target group in search mode).
-        subtype_id: Tier-2 structural subtype ID (`-1` when not clustered).
-        outbreak_id: Tier-3 outbreak clone ID (`-1` when not clustered).
-        role: Packed `uint8` [`PlasmidClusterFlags`][plong.cluster.PlasmidClusterFlags] or search role mask.
-    """
+    r"""Read-only cursor for one plasmid vertex in [`PlasmidPoints`][plong.tables.PlasmidPoints]."""
 
     __slots__ = ()
     _batch: PlasmidPoints
@@ -178,21 +128,7 @@ class PlasmidPoint(View["PlasmidPoints"]):
 
 
 class PlasmidPoints(Batch[PlasmidPoint]):
-    r"""Columnar plasmid vertex table for Stage-3 comparison, Stage-4 cluster, and search-hit graphs.
-
-    Attributes:
-        ids: Dense 0-based vertex IDs (`uint32`).
-        labels: Fixed-width plasmid name labels.
-        lengths_bp: Plasmid lengths in base pairs (`int64`).
-        gene_counts: Predicted gene counts (`uint32`).
-        circular: Circularity flags stored as `uint8` (`0` or `1`).
-        backbone_masses: Per-plasmid backbone masses (`float32`).
-        degrees: Incident edge counts in the active view (`uint32`).
-        community_ids: Tier-1 community IDs (`int32`).
-        subtype_ids: Tier-2 subtype IDs (`int32`).
-        outbreak_ids: Tier-3 outbreak clone IDs (`int32`).
-        roles: Packed `uint8` role masks.
-    """
+    r"""Columnar plasmid vertex table for Stage-3 comparison, Stage-4 cluster, and search-hit graphs."""
 
     ids: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
     labels: Types.BytesArray = field(default_factory=lambda: Types.EMPTY_BYTES)
@@ -208,23 +144,7 @@ class PlasmidPoints(Batch[PlasmidPoint]):
 
 
 class PlasmidLink(View["PlasmidLinks"]):
-    r"""Read-only cursor for one plasmid similarity edge in [`PlasmidLinks`][plong.tables.PlasmidLinks].
-
-    Attributes:
-        source: 0-based source vertex index into [`PlasmidPoints`][plong.tables.PlasmidPoints].
-        target: 0-based target vertex index into [`PlasmidPoints`][plong.tables.PlasmidPoints].
-        weight: Primary display weight for the active view.
-        kind: Edge category label bytes (for example `b"backbone"`, `b"contain"`, `b"cargo"`, `b"hit"`).
-        backbone_sim: Symmetric backbone similarity $S_{\text{bb}}$.
-        containment: Maximum directional containment $C_{\max}$.
-        cargo_sim: Collinear mobile-cargo similarity $S_{\text{cg}}$.
-        synteny_sim: Collinear neighbor-step fraction $S_{\text{syn}}$.
-        matched_genes: Aligned homologous gene count.
-        inversions: Strand inversion count.
-        nt_diffs: Total coding nucleotide differences.
-        ds: Whole-plasmid synonymous substitution rate $d_S$.
-        ani: Coding nucleotide identity.
-    """
+    r"""Read-only cursor for one plasmid similarity edge in [`PlasmidLinks`][plong.tables.PlasmidLinks]."""
 
     __slots__ = ()
     _batch: PlasmidLinks
@@ -247,19 +167,19 @@ class PlasmidLinks(Batch[PlasmidLink]):
     r"""Columnar plasmid similarity edge table paired with [`PlasmidPoints`][plong.tables.PlasmidPoints].
 
     Attributes:
-        sources: Source vertex indices (`uint32`).
-        targets: Target vertex indices (`uint32`).
-        weights: Primary view edge weights (`float32`).
+        sources: Source vertex indices.
+        targets: Target vertex indices.
+        weights: Primary view edge weights.
         kinds: Fixed-width edge category labels.
-        backbone_sims: Symmetric backbone similarities (`float32`).
-        containments: Maximum directional containments (`float32`).
-        cargo_sims: Collinear cargo similarities (`float32`).
-        synteny_sims: Collinear synteny fractions (`float32`).
-        matched_genes: Aligned homologous gene counts (`uint32`).
-        inversions: Strand inversion counts (`uint32`).
-        nt_diffs: Coding nucleotide difference counts (`uint32`).
-        ds: Whole-plasmid synonymous substitution rates (`float32`).
-        anis: Coding nucleotide identities (`float32`).
+        backbone_sims: Symmetric backbone similarities.
+        containments: Maximum directional containments.
+        cargo_sims: Collinear cargo similarities.
+        synteny_sims: Collinear synteny fractions.
+        matched_genes: Aligned homologous gene counts.
+        inversions: Strand inversion counts.
+        nt_diffs: Coding nucleotide difference counts.
+        ds: Whole-plasmid synonymous substitution rates.
+        anis: Coding nucleotide identities.
     """
 
     sources: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
@@ -279,7 +199,7 @@ class PlasmidLinks(Batch[PlasmidLink]):
 
 @final
 class GraphTables:
-    r"""Static helpers converting Stage 1–4, quotient, and search databases into flat node/link tables."""
+    r"""Static helpers converting Stage 0–4, quotient, and search databases into flat node/link tables."""
 
     _HOMOLOGY_ORIENTATION: ClassVar[int] = 255
     _BACKBONE_CONSERVATION_MIN: ClassVar[float] = 0.50
@@ -436,10 +356,10 @@ class GraphTables:
         Seqs[Any],
         Seqs[Any],
     ]:
-        r"""Build gene-level graph tables from a Stage-1 `Genomes` batch for one or more view modes.
+        r"""Build gene-level graph tables from a Stage-1 [`Genomes`][baclib.seq.genome.Genomes] batch for one or more view modes.
 
         Args:
-            genomes: Stage-1 `baclib.seq.genome.Genomes` batch.
+            genomes: Stage-1 [`Genomes`][baclib.seq.genome.Genomes] batch.
             requested_views: View keys chosen from `"plasmids"`, `"pan"`, and `"constellation"`.
             include_homology: When `True`, add exact-protein identity links in `"plasmids"` mode.
 
@@ -717,10 +637,11 @@ class GraphTables:
         r"""Convert a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database into `(PanPoints, PanLinks)`.
 
         Args:
-            pan: Stage-2 `PanPlasmids` database.
-            mode: Graph layout (`"pan"`, `"collapsed"`, `"constellation"`, or `"plasmids"`).
-            min_similarity: Minimum BLOSUM62 similarity for Leiden grouping (`"collapsed"` / `"constellation"`)
-                or inter-plasmid homology links (`"plasmids"`).
+            pan: Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
+            mode: Graph layout mode.
+            min_similarity: Minimum [BLOSUM62](https://en.wikipedia.org/wiki/BLOSUM) similarity for
+                [Leiden](https://en.wikipedia.org/wiki/Leiden_algorithm) grouping (`"collapsed"` /
+                `"constellation"`) or inter-plasmid homology links (`"plasmids"`).
             include_homology: Whether to emit homology edges alongside synteny edges.
 
         Returns:
@@ -743,14 +664,7 @@ class GraphTables:
 
     @classmethod
     def from_quotient(cls, obj: QuotientGraphs | QuotientGraph) -> tuple[PanPoints, PanLinks]:
-        r"""Convert a collapsed `QuotientGraph` or `QuotientGraphs` batch into `(PanPoints, PanLinks)`.
-
-        Args:
-            obj: `baclib.graph.models.QuotientGraph` or `QuotientGraphs` instance.
-
-        Returns:
-            Tuple `(points, links)` of [`PanPoints`][plong.tables.PanPoints] and [`PanLinks`][plong.tables.PanLinks].
-        """
+        r"""Convert a collapsed [`QuotientGraph`][baclib.graph.models.QuotientGraph] or [`QuotientGraphs`][baclib.graph.models.QuotientGraphs] batch into `(PanPoints, PanLinks)`."""
         if isinstance(obj, QuotientGraphs):
             if len(obj) == 0:
                 return PanPoints.empty(), PanLinks.empty()
@@ -790,8 +704,8 @@ class GraphTables:
 
         Args:
             comparisons: Stage-3 comparison database.
-            mode: Edge filter (`"backbone"`, `"cargo"`, or `"outbreak"`).
-            min_similarity: Optional similarity cutoff (`0.25` for `"backbone"`, `0.15` for `"cargo"`).
+            mode: Edge filter mode.
+            min_similarity: Optional similarity cutoff overriding the mode default.
             max_nt_diffs: Maximum coding nucleotide differences retained in `"outbreak"` mode.
 
         Returns:
@@ -799,7 +713,7 @@ class GraphTables:
             [`PlasmidLinks`][plong.tables.PlasmidLinks].
 
         Raises:
-            ValueError: If `mode` is not `"backbone"`, `"cargo"`, or `"outbreak"`.
+            ValueError: If `mode` is unsupported.
         """
         if mode not in ("backbone", "cargo", "outbreak"):
             raise ValueError(f"Unsupported Stage-3 table mode {mode!r}; expected 'backbone', 'cargo', or 'outbreak'.")
@@ -878,13 +792,13 @@ class GraphTables:
 
         Args:
             clusters: Stage-4 clustering archive.
-            mode: Clustering tier to display (`"communities"`, `"subtypes"`, or `"outbreaks"`).
+            mode: Clustering tier to display.
 
         Returns:
             Tuple `(points, links)` with vertices carrying 3-tier IDs and role flags.
 
         Raises:
-            ValueError: If `mode` is not `"communities"`, `"subtypes"`, or `"outbreaks"`.
+            ValueError: If `mode` is unsupported.
         """
         if mode not in ("communities", "subtypes", "outbreaks"):
             raise ValueError(
@@ -1079,3 +993,66 @@ class GraphTables:
             outbreak_ids=neg1,
             roles=roles,
         ), links
+
+    @classmethod
+    def from_assemblies(
+        cls,
+        assemblies: Assemblies,
+    ) -> tuple[PanPoints, PanLinks, Types.UInt32Array]:
+        r"""Build a unitig overlap graph table from a Stage-0 [`Assemblies`][baclib.seq.assembly.Assemblies] batch.
+
+        Returns `(points, links, dna_ids)` with one node per active unitig (sized by contig length
+        in bp and colored by plasmid record index) and deduplicated bidirected overlap links.
+        """
+        n_v = assemblies.total_nodes
+        if len(assemblies) == 0 or n_v == 0:
+            return PanPoints.empty(), PanLinks.empty(), Types.EMPTY_U32
+
+        s0, s1 = int(assemblies.node_offsets[0]), int(assemblies.node_offsets[-1])
+        act_ctgs = assemblies.active_contigs
+        pl_ids = np.repeat(np.arange(len(assemblies), dtype=np.int32), assemblies.node_lengths)
+        pl_names = [
+            bytes(assemblies.names[i])
+            if (len(assemblies.names) == len(assemblies) and assemblies.names[i])
+            else f"p{i + 1}".encode()
+            for i in range(len(assemblies))
+        ]
+        lbls = [b"%b:%b" % (pl_names[int(pl_ids[u])], bytes(act_ctgs.ids[u])) for u in range(n_v)]
+        depths = assemblies.depths[s0:s1].astype(np.float32, copy=False)
+        max_d = float(np.max(depths)) if len(depths) > 0 else 1.0
+        norm_d = np.clip(depths / max(max_d, 1.0), 0.0, 1.0).astype(np.float32)
+        points = PanPoints(
+            ids=np.arange(n_v, dtype=np.uint32),
+            labels=np.array(lbls, dtype="S"),
+            plasmid_ids=pl_ids,
+            protein_ids=np.full(n_v, cls._NO_SEQ_ID, dtype=np.uint32),
+            plasmid_counts=np.ones(n_v, dtype=np.uint32),
+            copy_counts=np.maximum(np.rint(depths), 1.0).astype(np.uint32),
+            multiplicities=depths,
+            conservations=norm_d,
+            lengths_aa=assemblies.contig_lengths[s0:s1].astype(np.uint32, copy=False),
+        )
+
+        e0, e1 = int(assemblies.edge_indptr[s0]), int(assemblies.edge_indptr[s1])
+        if e1 <= e0:
+            return points, PanLinks.empty(), np.arange(n_v, dtype=np.uint32)
+        ip = assemblies.edge_indptr[s0 : s1 + 1] - np.uint32(e0)
+        u_arr = np.repeat(np.arange(n_v, dtype=np.uint32), np.diff(ip).astype(np.intp))
+        v_arr = (assemblies.edge_targets[e0:e1] - np.uint32(s0)).astype(np.uint32, copy=False)
+        et = assemblies.edge_types[e0:e1]
+        ov = np.maximum(assemblies.edge_cigars[e0:e1].target_lengths, 1).astype(np.float32)
+        sr = ContigEdge.SRC_REV.extract_array(et).astype(np.uint8)
+        tr = ContigEdge.TGT_REV.extract_array(et).astype(np.uint8)
+        keep = (v_arr < np.uint32(n_v)) & (u_arr <= v_arr)
+        links = (
+            PanLinks(
+                sources=u_arr[keep],
+                targets=v_arr[keep],
+                weights=ov[keep],
+                kinds=np.full(int(np.count_nonzero(keep)), b"overlap", dtype="|S8"),
+                orientations=((sr[keep] << np.uint8(1)) | tr[keep]).astype(np.uint8),
+            )
+            if bool(np.any(keep))
+            else PanLinks.empty()
+        )
+        return points, links, np.arange(n_v, dtype=np.uint32)

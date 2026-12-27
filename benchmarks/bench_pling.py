@@ -832,15 +832,15 @@ class PlingBenchmarkSuite:
         adden_rows = [
             (
                 f"**{s.method}**" if s.method.startswith("plong") else s.method,
-                f"`{s.comparison.n_pred}`",
-                f"`{s.comparison.split_join}` (`{100.0 * s.comparison.van_dongen_frac:.1f}%`)",
-                f"`{s.comparison.split_error}`",
-                f"`{s.comparison.join_error}`",
-                f"`{s.comparison.bcubed_precision:.4f}`",
-                f"`{s.comparison.bcubed_recall:.4f}`",
-                f"`{s.comparison.bcubed_f1:.4f}`",
-                f"`{s.comparison.v_measure:.4f}`",
-                f"`{s.comparison.ari:.4f}`",
+                f"{s.comparison.n_pred}",
+                f"{s.comparison.split_join} ({100.0 * s.comparison.van_dongen_frac:.1f}%)",
+                f"{s.comparison.split_error}",
+                f"{s.comparison.join_error}",
+                f"{s.comparison.bcubed_precision:.4f}",
+                f"{s.comparison.bcubed_recall:.4f}",
+                f"{s.comparison.bcubed_f1:.4f}",
+                f"{s.comparison.v_measure:.4f}",
+                f"{s.comparison.ari:.4f}",
             )
             for s in report.addenbrookes_scores
             if s.method != "truth"
@@ -865,11 +865,11 @@ class PlingBenchmarkSuite:
         core_rows = [
             (
                 f"**{s.method}**" if s.method.startswith("plong") else s.method,
-                f"`{s.n_multi_clusters}`",
-                f"`{s.median_core_pct:.1f}%`",
-                f"`{s.core_iqr_pct:.1f}%`",
-                f"`{s.cross_genus_clusters}`",
-                f"`{s.cross_clade_clusters}`",
+                f"{s.n_multi_clusters}",
+                f"{s.median_core_pct:.1f}%",
+                f"{s.core_iqr_pct:.1f}%",
+                f"{s.cross_genus_clusters}",
+                f"{s.cross_clade_clusters}",
             )
             for s in report.addenbrookes_scores
         ]
@@ -888,15 +888,15 @@ class PlingBenchmarkSuite:
 
         psd_rows = [
             (
-                f"`{p.case_id}`",
-                f"`{p.query}` ({p.query_kb:.1f} kb) vs `{p.target}` ({p.target_kb:.1f} kb)",
-                f"`{p.backbone_sim:.3f}`",
-                f"`{p.containment:.3f}`",
-                f"`{p.min_containment:.3f}`",
-                f"`{p.inversions}`",
-                "`Yes`" if p.asymmetric else "`No`",
-                "`Yes`" if p.same_community else "`No`",
-                "`Yes`" if p.same_subtype else "`No`",
+                f"{p.case_id}",
+                f"{p.query} ({p.query_kb:.1f} kb) vs {p.target} ({p.target_kb:.1f} kb)",
+                f"{p.backbone_sim:.3f}",
+                f"{p.containment:.3f}",
+                f"{p.min_containment:.3f}",
+                f"{p.inversions}",
+                "Yes" if p.asymmetric else "No",
+                "Yes" if p.same_community else "No",
+                "Yes" if p.same_subtype else "No",
             )
             for p in report.psd_pairs
         ]
@@ -926,25 +926,25 @@ class PlingBenchmarkSuite:
                 cmp_ms = bench_stats[(ds_key, "compare")][0] * 1000.0
                 clu_ms = bench_stats[(ds_key, "cluster")][0] * 1000.0
                 e2e_s, e2e_iqr_s = bench_stats[(ds_key, "end_to_end")]
-                iqr_cell = f"`{e2e_iqr_s:.3f}`"
+                iqr_cell = f"{e2e_iqr_s:.3f}"
             else:
                 ext_ms = r.extract_s * 1000.0
                 cmpct_ms = r.compact_s * 1000.0
                 cmp_ms = r.compare_s * 1000.0
                 clu_ms = r.cluster_s * 1000.0
                 e2e_s = r.total_s
-                iqr_cell = "`—`"
+                iqr_cell = "—"
             stage_rows.append(
                 (
-                    f"`{r.dataset}`",
-                    f"`{r.n_plasmids}`",
-                    f"`{ext_ms:.1f}`",
-                    f"`{cmpct_ms:.1f}`",
-                    f"`{cmp_ms:.1f}`",
-                    f"`{clu_ms:.1f}`",
-                    f"**`{e2e_s:.3f}`**",
+                    f"{r.dataset}",
+                    f"{r.n_plasmids}",
+                    f"{ext_ms:.1f}",
+                    f"{cmpct_ms:.1f}",
+                    f"{cmp_ms:.1f}",
+                    f"{clu_ms:.1f}",
+                    f"**{e2e_s:.3f}**",
                     iqr_cell,
-                    f"`{r.peak_rss_mb:.1f}`",
+                    f"{r.peak_rss_mb:.1f}",
                 )
             )
         cls._write_csv(

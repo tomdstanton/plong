@@ -1,12 +1,13 @@
-r"""Optional interactive visualization and Arrow/Parquet export module (`plong[viz]`).
+r"""Optional interactive visualization and [Apache Arrow](https://arrow.apache.org/) / [Parquet](https://parquet.apache.org/) export (`plong[viz]`).
 
-[`Visualizer`][plong.viz.Visualizer] inspects any `plong` `.bacz` archive or in-memory container
-(Stage-1 `Genomes`, Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids], Stage-3
-[`PlasmidComparisons`][plong.compare.PlasmidComparisons], Stage-4
+[`Visualizer`][plong.viz.Visualizer] inspects any plong `.bacz` archive, [GFA](https://gfa-spec.github.io/GFA-spec/)
+graph, or in-memory container ([`Assemblies`][baclib.seq.assembly.Assemblies],
+[`Genomes`][baclib.seq.genome.Genomes], [`PanPlasmids`][plong.compact.PanPlasmids],
+[`PlasmidComparisons`][plong.compare.PlasmidComparisons],
 [`PlasmidClusters`][plong.cluster.PlasmidClusters], [`SearchHits`][plong.search.SearchHits], or
-collapsed `QuotientGraph(s)`), converts it into Apache Arrow tables via
-[`GraphTables`][plong.tables.GraphTables], and exports Parquet files, notebook Cosmograph widgets,
-or standalone interactive WebGL HTML viewers.
+[`QuotientGraphs`][baclib.graph.models.QuotientGraphs]), converts it into Arrow tables via
+[`GraphTables`][plong.tables.GraphTables], and exports Parquet files, notebook
+[Cosmograph](https://cosmograph.app/) widgets, or standalone [WebGL](https://en.wikipedia.org/wiki/WebGL) HTML viewers.
 
 Examples:
     Convert a Stage-1 plasmid batch to Arrow node and edge tables:
@@ -46,6 +47,10 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 from baclib.graph.models import QuotientGraph, QuotientGraphs
+from baclib.io.auto import BioIO
+from baclib.io.base import BioFormat
+from baclib.seq.assembly import Assemblies
+from baclib.seq.gene import GeneFinder
 from baclib.seq.genome import Genomes
 from baclib.seq.models import Seqs
 from baclib.struct import Struct
@@ -56,6 +61,7 @@ from cosmograph.widget import Cosmograph
 from plong.cluster import PlasmidClusters
 from plong.compact import PanPlasmids
 from plong.compare import PlasmidComparisons
+from plong.extract import Extractor
 from plong.io import Archive
 from plong.search import SearchHits
 from plong.tables import GraphTables, PanLinks, PanPoints, PlasmidLinks, PlasmidPoints
@@ -63,6 +69,7 @@ from plong.tables import GraphTables, PanLinks, PanPoints, PlasmidLinks, Plasmid
 type VizTarget = (
     str
     | Path
+    | Assemblies
     | PanPlasmids
     | Genomes
     | PlasmidComparisons
@@ -75,23 +82,7 @@ type VizTarget = (
 
 
 class VizViewSpec(Struct):
-    r"""Resolved Apache Arrow graph view ready for Parquet export, Cosmograph widgets, or HTML bundling.
-
-    Attributes:
-        key: Stable view identifier (for example `"pan"`, `"collapsed"`, `"constellation"`,
-            `"plasmids"`, `"backbone"`, `"cargo"`, `"outbreak"`, `"communities"`, `"subtypes"`,
-            `"outbreaks"`, `"hits"`, or `"quotient"`).
-        label: Button or tab label displayed in the standalone HTML header bar.
-        points: Node table (`pyarrow.Table`) with UTF-8 string `labels`.
-        links: Edge table (`pyarrow.Table`) with UTF-8 string `kinds`.
-        point_color_by: Default node column mapped to point color.
-        point_size_by: Default node column mapped to point size.
-        point_label_by: Default node column mapped to hover labels.
-        link_color_by: Default edge column mapped to link color.
-        link_width_by: Default edge column mapped to link width.
-        aa_ids: Per-node index into `VizInspection.aa_seqs` (`0xFFFFFFFF` when absent).
-        dna_ids: Per-node index into `VizInspection.dna_seqs` (`0xFFFFFFFF` when absent).
-    """
+    r"""Resolved Apache Arrow graph view ready for Parquet export, Cosmograph widgets, or HTML bundling."""
 
     key: str
     label: str
@@ -107,20 +98,7 @@ class VizViewSpec(Struct):
 
 
 class VizInspection(Struct):
-    r"""Stage-resolved visualization bundle returned by [`Visualizer.inspect`][plong.viz.Visualizer.inspect].
-
-    Attributes:
-        stage: Detected stage key (`"stage1"`, `"stage2"`, `"stage3"`, `"stage4"`, `"search"`, or `"quotient"`).
-        stage_badge: Short badge label shown in the viewer header bar.
-        batch_type: Concrete container class name (for example `"PanPlasmids"`).
-        title: Display title (archive filename or class name).
-        summary_metrics: Key-value summary counts shown in the header bar and CLI output.
-        default_view: Key inside `views` activated initially.
-        views: Ordered mapping of available [`VizViewSpec`][plong.viz.VizViewSpec] views.
-        notes: Optional diagnostic notices (for example when `mode="auto"` skips very large ring views).
-        aa_seqs: Deduplicated protein sequences backing node `Copy AA` buttons.
-        dna_seqs: Deduplicated coding DNA sequences backing node `Copy DNA` buttons.
-    """
+    r"""Stage-resolved visualization bundle returned by [`Visualizer.inspect`][plong.viz.Visualizer.inspect]."""
 
     stage: str
     stage_badge: str
@@ -196,21 +174,21 @@ class _VizHttpServer(http.server.ThreadingHTTPServer):
 
 
 class Visualizer(Struct):
-    r"""Stage-aware Arrow, Parquet, Cosmograph widget, and standalone WebGL HTML viewer for `plong`.
+    r"""Stage-aware Arrow, Parquet, [Cosmograph](https://cosmograph.app/) widget, and WebGL HTML viewer for plong.
 
-    Automatically detects Stage-1 `Genomes`, Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids],
+    Automatically detects Stage-0 [`Assemblies`][baclib.seq.assembly.Assemblies], Stage-1
+    [`Genomes`][baclib.seq.genome.Genomes], Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids],
     Stage-3 [`PlasmidComparisons`][plong.compare.PlasmidComparisons], Stage-4
     [`PlasmidClusters`][plong.cluster.PlasmidClusters], [`SearchHits`][plong.search.SearchHits],
-    and `QuotientGraph(s)` from `.bacz` paths or in-memory objects.
+    and [`QuotientGraphs`][baclib.graph.models.QuotientGraphs] from `.bacz` / `.gfa` paths or objects.
 
     Attributes:
-        mode: Graph view mode (`"auto"` chooses all switchable views appropriate for the detected stage).
-        min_similarity: Optional similarity cutoff overriding view defaults (`0.70` Stage-2 `"collapsed"`,
-            `0.25`/`0.15` Stage-3 `"backbone"`/`"cargo"`).
-        include_homology: Whether to emit homology edges alongside synteny edges on gene-level views.
-        max_ring_orfs: Maximum total ORFs before `mode="auto"` omits uncollapsed `"plasmids"` ring views.
-        point_color_by: Optional override for node color column (`None` selects each view's default).
-        point_size_by: Optional override for node size column (`None` selects each view's default).
+        mode: Graph view mode (`"auto"` chooses all switchable views appropriate for the stage).
+        min_similarity: Optional similarity cutoff overriding each view's default threshold.
+        include_homology: Whether to emit homology edges alongside synteny edges on gene views.
+        max_ring_orfs: Maximum total ORFs before `mode="auto"` omits uncollapsed plasmid rings.
+        point_color_by: Optional override for node color column (`None` selects the view default).
+        point_size_by: Optional override for node size column (`None` selects the view default).
         point_label_by: Node column mapped to hover labels.
         link_color_by: Edge column mapped to link color.
         link_width_by: Edge column mapped to link width.
@@ -358,6 +336,7 @@ try { await mountView(activeView, showHomology); } finally {
 
     mode: Literal[
         "auto",
+        "assembly",
         "pan",
         "collapsed",
         "constellation",
@@ -434,30 +413,45 @@ try { await mountView(activeView, showHomology); } finally {
         cls,
         target: VizTarget,
     ) -> tuple[
-        PanPlasmids | Genomes | PlasmidComparisons | PlasmidClusters | SearchHits | QuotientGraphs | QuotientGraph, str
+        Assemblies
+        | PanPlasmids
+        | Genomes
+        | PlasmidComparisons
+        | PlasmidClusters
+        | SearchHits
+        | QuotientGraphs
+        | QuotientGraph,
+        str,
     ]:
-        r"""Resolve a `.bacz` path (via [`Archive.load`][plong.io.Archive.load]) or in-memory object.
-
-        Args:
-            target: Path to a Stage-1/2/3/4/Quotient `.bacz` archive or an already-loaded batch/graph.
-
-        Returns:
-            Tuple `(obj, title)` where `obj` is the resolved `baclib`/`plong` container and `title` is a display name.
-        """
+        r"""Resolve a `.bacz`/`.gfa` path or in-memory object into `(container, title)`."""
         if isinstance(target, (str, Path)):
             is_in = Archive.is_stdin(target)
-            obj: Any = Archive.load(target)
-            title = "stdin" if is_in else Path(target).name
+            p = Path(target)
+            if not is_in and Archive.is_gfa_path(p):
+                obj: Any = BioIO.read_assemblies(p, fmt=BioFormat.GFA)
+            else:
+                obj = Archive.load(target)
+            title = "stdin" if is_in else p.name
         else:
             obj = target
             title = type(target).__name__
 
         if not isinstance(
-            obj, (PanPlasmids, Genomes, PlasmidComparisons, PlasmidClusters, SearchHits, QuotientGraphs, QuotientGraph)
+            obj,
+            (
+                Assemblies,
+                PanPlasmids,
+                Genomes,
+                PlasmidComparisons,
+                PlasmidClusters,
+                SearchHits,
+                QuotientGraphs,
+                QuotientGraph,
+            ),
         ):
             raise TypeError(
                 f"Unsupported object type for visualization: {type(obj).__name__}; "
-                "expected Genomes, PanPlasmids, PlasmidComparisons, PlasmidClusters, SearchHits, QuotientGraphs, or QuotientGraph."
+                "expected Assemblies, Genomes, PanPlasmids, PlasmidComparisons, PlasmidClusters, SearchHits, QuotientGraphs, or QuotientGraph."
             )
         return obj, title
 
@@ -492,10 +486,8 @@ try { await mountView(activeView, showHomology); } finally {
         r"""Detect the stage of `target` and build all applicable Arrow graph views.
 
         Args:
-            target: Path to any `plong` `.bacz` archive or an in-memory `Genomes`, `PanPlasmids`,
-                `PlasmidComparisons`, `PlasmidClusters`, `SearchHits`, `QuotientGraph(s)`, or
-                [`VizInspection`][plong.viz.VizInspection].
-            title: Optional display title override (defaults to filename or container class name).
+            target: Path to any plong `.bacz` / `.gfa` archive or supported in-memory container.
+            title: Optional display title override (uses filename or container class name when `None`).
 
         Returns:
             [`VizInspection`][plong.viz.VizInspection] containing detected stage metadata and view tables.
@@ -509,6 +501,68 @@ try { await mountView(activeView, showHomology); } finally {
         obj, resolved_title = self.load_target(target)
         disp_title = resolved_title if title is None else title
         notes: list[str] = []
+
+        if isinstance(obj, Assemblies):
+            if self.mode not in ("auto", "assembly", "plasmids"):
+                raise ValueError(f"Mode {self.mode!r} is not supported for Stage-0 Assemblies.")
+            asm_pts, asm_lnks, asm_dna = GraphTables.from_assemblies(obj)
+            views_a: dict[str, VizViewSpec] = {}
+            aa_seqs_a = Seqs.empty()
+            dna_seqs_a = obj.active_contigs
+            if self.mode in ("auto", "assembly"):
+                views_a["assembly"] = self._make_view_spec(
+                    "assembly",
+                    f"Unitigs ({obj.total_nodes})",
+                    asm_pts,
+                    asm_lnks,
+                    default_color_by="plasmid_ids",
+                    default_size_by="lengths_aa",
+                    dna_ids=asm_dna,
+                )
+            if self.mode in ("auto", "plasmids") and obj.total_nodes > 0:
+                g_proj = Extractor(gene_finder=GeneFinder(meta=True)).from_assemblies(obj)
+                if g_proj.total_nodes <= self.max_ring_orfs:
+                    gtbl, aa_seqs_a, g_dna = GraphTables.from_genomes(
+                        g_proj, ("plasmids",), include_homology=self.include_homology
+                    )
+                    n_base_dna = len(dna_seqs_a)
+                    g_dna_ids = gtbl["plasmids"][3]
+                    shifted_dna = np.where(
+                        g_dna_ids == np.uint32(self._NO_SEQ_ID),
+                        np.uint32(self._NO_SEQ_ID),
+                        g_dna_ids + np.uint32(n_base_dna),
+                    ).astype(np.uint32)
+                    dna_seqs_a = Seqs.concat([dna_seqs_a, g_dna]) if len(g_dna) > 0 else dna_seqs_a
+                    views_a["plasmids"] = self._make_view_spec(
+                        "plasmids",
+                        "Gene Rings",
+                        gtbl["plasmids"][0],
+                        gtbl["plasmids"][1],
+                        default_color_by="plasmid_ids",
+                        default_size_by="lengths_aa",
+                        aa_ids=gtbl["plasmids"][2],
+                        dna_ids=shifted_dna,
+                    )
+            def_v = "assembly" if "assembly" in views_a else "plasmids"
+            return VizInspection(
+                stage="assembly",
+                stage_badge="Stage 0 · Assemblies",
+                batch_type=type(obj).__name__,
+                title=disp_title,
+                summary_metrics={
+                    "n_plasmids": len(obj),
+                    "n_unitigs": obj.total_nodes,
+                    "n_edges": obj.total_edges,
+                    "total_bp": int(np.sum(obj.contig_lengths)) if obj.total_nodes > 0 else 0,
+                },
+                default_view=def_v,
+                views=views_a,
+                aa_seqs=aa_seqs_a,
+                dna_seqs=dna_seqs_a,
+            )
+
+        if self.mode == "assembly":
+            raise ValueError("Mode 'assembly' requires an Assemblies archive or `.gfa` graph.")
 
         if isinstance(obj, SearchHits):
             if self.mode not in ("auto", "hits"):
@@ -771,14 +825,7 @@ try { await mountView(activeView, showHomology); } finally {
         )
 
     def to_arrow(self, target: VizTarget) -> tuple[pa.Table, pa.Table]:
-        r"""Export the primary resolved view of `target` as Apache Arrow `(points, links)` tables.
-
-        Args:
-            target: Supported `.bacz` path or in-memory `plong` / `baclib` batch.
-
-        Returns:
-            Tuple `(points_table, links_table)` of `pyarrow.Table` objects.
-        """
+        r"""Export the primary resolved view of `target` as Apache Arrow `(points, links)` tables."""
         insp = self.inspect(target)
         spec = insp.views[insp.default_view]
         return spec.points, spec.links
@@ -790,16 +837,7 @@ try { await mountView(activeView, showHomology); } finally {
         *,
         prefix: str = "pan",
     ) -> tuple[Path, Path]:
-        r"""Write `<prefix>_points.parquet` and `<prefix>_links.parquet` for the primary view.
-
-        Args:
-            target: Supported `.bacz` path or in-memory `plong` / `baclib` batch.
-            output_dir: Destination directory (created if missing).
-            prefix: Filename stem prefix (defaults to `"pan"`).
-
-        Returns:
-            Tuple `(points_path, links_path)` pointing to the written Parquet files.
-        """
+        r"""Write `<prefix>_points.parquet` and `<prefix>_links.parquet` for the primary view."""
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         p_tbl, l_tbl = self.to_arrow(target)
@@ -809,15 +847,7 @@ try { await mountView(activeView, showHomology); } finally {
         return p_path, l_path
 
     def widget(self, target: VizTarget, **cosmo_kwargs: Any) -> Any:
-        r"""Create an interactive Cosmograph notebook widget for the primary view of `target`.
-
-        Args:
-            target: Supported `.bacz` path or in-memory `plong` / `baclib` batch.
-            **cosmo_kwargs: Optional Cosmograph layout or style keyword overrides.
-
-        Returns:
-            Interactive `cosmograph.widget.Cosmograph` widget instance.
-        """
+        r"""Create an interactive Cosmograph notebook widget for the primary view of `target`."""
         insp = self.inspect(target)
         spec = insp.views[insp.default_view]
         p_df = spec.points.to_pandas()
@@ -986,17 +1016,7 @@ try { await mountView(activeView, showHomology); } finally {
         title: str | None = None,
         **cosmo_kwargs: Any,
     ) -> str:
-        r"""Build a self-contained single-file Cosmograph WebGL HTML viewer for `target`.
-
-        Args:
-            target: Supported `.bacz` path or in-memory `plong` / `baclib` batch.
-            output: Optional `.html` path to write on disk.
-            title: Optional header title override.
-            **cosmo_kwargs: Optional Cosmograph configuration overrides.
-
-        Returns:
-            Rendered UTF-8 HTML document string.
-        """
+        r"""Build a self-contained single-file Cosmograph WebGL HTML viewer for `target`."""
         insp = self.inspect(target, title=title)
         doc = self._build_html_from_inspection(insp, **cosmo_kwargs)
         if output is not None:
@@ -1018,26 +1038,7 @@ try { await mountView(activeView, showHomology); } finally {
         on_listen: Callable[[str], None] | None = None,
         **cosmo_kwargs: Any,
     ) -> dict[str, Any]:
-        r"""Serve the interactive Cosmograph HTML viewer over `127.0.0.1` and optionally open a browser.
-
-        Shuts down automatically once the browser renders the graph and posts its `/__plong_ready`
-        beacon (unless `keep_alive=True`).
-
-        Args:
-            target: Supported `.bacz` path or in-memory `plong` / `baclib` batch.
-            output: Optional path to also save the standalone `.html` file on disk.
-            port: Localhost TCP port (`0` picks an unused ephemeral port).
-            open_browser: Whether to open the served URL in the default browser.
-            keep_alive: Keep serving until `Ctrl+C` instead of exiting after initial load.
-            startup_timeout_s: Maximum seconds to wait for the browser readiness beacon.
-            title: Optional header title override.
-            on_listen: Optional callback invoked with `http://127.0.0.1:<port>/` once listening.
-            **cosmo_kwargs: Optional Cosmograph configuration overrides.
-
-        Returns:
-            Summary dictionary with `url`, `port`, `ready_received`, `detected_stage`, `batch_type`,
-            `default_view`, `views`, `n_points`, `n_links`, and `html_output`.
-        """
+        r"""Serve the interactive Cosmograph HTML viewer over localhost (127.0.0.1) and optionally open a browser."""
         insp = self.inspect(target, title=title)
         doc = self._build_html_from_inspection(insp, **cosmo_kwargs)
         out_str: str | None = None

@@ -1,26 +1,27 @@
 r"""Stage-1 gene calling and plasmid gene-order graph extraction ([`Extractor`][plong.extract.Extractor]).
 
-This stage converts raw plasmid DNA sequences (`baclib.seq.models.Seqs`) into a Stage-1
-`baclib.seq.genome.Genomes` batch (aliased as `Plasmids`). Each plasmid record stores its
-predicted open reading frames (ORFs), genomic coordinates, coding DNA sequences, and a graph
-linking neighboring genes along each contig (wrapping around the origin on circular replicons).
+Converts raw plasmid DNA sequences ([`Seqs`][baclib.seq.models.Seqs]) into a Stage-1
+[`Genomes`][baclib.seq.genome.Genomes] batch (aliased as `Plasmids`). Each plasmid record stores its
+predicted [open reading frames](https://en.wikipedia.org/wiki/Open_reading_frame) (ORFs), genomic
+coordinates, coding DNA sequences, and a graph linking neighboring genes along each contig (wrapping
+around the origin on circular replicons).
 
-When `gene_finder.meta=False` (the default), [`Extractor`][plong.extract.Extractor] avoids
-training a separate gene model on every individual plasmid by grouping contigs into 5% GC-content
-bands:
+When `gene_finder.meta` is `False`, [`Extractor`][plong.extract.Extractor] avoids training a
+separate gene model on every individual plasmid by grouping contigs into 5%
+[GC-content](https://en.wikipedia.org/wiki/GC-content) bands:
 
 $$b(s) = \operatorname{clip}\!\bigl(\lfloor 20\,\mathrm{GC}(s) \rfloor,\; 4,\; 15\bigr)$$
 
-spanning $20\%$–$80\%$ GC. Any band whose combined length is at least $100{,}000\text{ bp}$ trains
-one shared prokaryotic gene model. To keep training time bounded on large cohorts, bands longer
-than $400{,}000\text{ bp}$ sort their contigs by length and draw a deterministic subset using the
-golden-ratio conjugate stride $\phi^{-1} = \frac{\sqrt{5} - 1}{2} \approx 0.618034$:
+spanning 20%–80% GC. Any band whose combined length reaches at least 100,000 bp trains one shared
+prokaryotic gene model. To keep training time bounded on large cohorts, bands longer than 400,000 bp
+draw a deterministic subset using the [golden ratio](https://en.wikipedia.org/wiki/Golden_ratio)
+conjugate stride $\phi^{-1} = \frac{\sqrt{5} - 1}{2} \approx 0.618034$:
 
 $$i_t = \bigl\lfloor (t \cdot \phi^{-1} \bmod 1)\,|B_b| \bigr\rfloor$$
 
-until $400{,}000\text{ bp}$ have been selected. Contigs in bands below $100{,}000\text{ bp}$ reuse
-the nearest trained model when $|\mathrm{GC}(s) - \mathrm{GC}_{\text{model}}| \le 0.05$, and fall
-back to `meta=True` gene prediction otherwise.
+until 400,000 bp have been selected. Contigs in bands below 100,000 bp reuse the nearest trained
+model when $|\mathrm{GC}(s) - \mathrm{GC}_{\text{model}}| \le 0.05$, and fall back to metagenomic
+gene prediction (`meta=True`) otherwise.
 
 Examples:
     Predict genes and build a circular Stage-1 plasmid graph batch:
@@ -50,6 +51,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 from baclib.pipeline import Tool
+from baclib.seq.assembly import Assemblies
 from baclib.seq.gene import GeneFinder, Genes, TrainingInfo
 from baclib.seq.genome import Genome, Genomes
 from baclib.seq.models import Seqs
@@ -65,21 +67,29 @@ type Plasmids = Genomes
 class Extractor(Tool[Seqs, Genomes]):
     r"""Stage-1 tool that predicts plasmid ORFs and builds per-plasmid gene-order graphs.
 
-    Reads circular vs. linear topology from FASTA headers (or an explicit override), runs
-    `baclib.seq.gene.GeneFinder` with circular origin wrap-around where applicable, and compiles
-    each plasmid into a `baclib.seq.genome.Genomes` record containing gene intervals, coding DNA,
-    and neighbor edges.
+    Reads circular vs. linear topology from [FASTA](https://en.wikipedia.org/wiki/FASTA_format)
+    headers (or an explicit override), runs [Prodigal](https://github.com/hyattpd/Prodigal)-style
+    prokaryotic gene calling via [`GeneFinder`][baclib.seq.gene.GeneFinder] with circular origin
+    wrap-around where applicable, and compiles each plasmid into a
+    [`Genomes`][baclib.seq.genome.Genomes] record containing gene intervals, coding DNA, and
+    neighbor edges.
 
     Attributes:
-        gene_finder: `baclib.seq.gene.GeneFinder` configuration. By default (`meta=False`),
-            trains shared 5%-GC-band models with `< 100 kbp` and GC-outlier `meta=True` fallback.
-            Pass `GeneFinder(meta=True)` for pure metagenomic mode and constant-RAM chunk streaming.
-        circular: Contig circularity policy. `None` (default) inspects FASTA header descriptions
-            for `circular=true` / `[topology=circular]` (defaulting untagged sequences to linear);
-            `True` or `False` forces that topology across single-contig records.
-        per_file: When `False` (default), each sequence record becomes its own plasmid. When
-            `True`, all contigs in the input (or each group in `file_offsets`) are combined into
-            one multi-contig plasmid record.
+        gene_finder: [`GeneFinder`][baclib.seq.gene.GeneFinder] configuration. When `meta=False`,
+            trains shared 5%-GC-band models with metagenomic fallback for bands under 100 kbp and
+            GC outliers. Pass `GeneFinder(meta=True)` for pure metagenomic mode and constant-RAM
+            chunk streaming.
+        circular: Contig circularity policy. `None` inspects FASTA header descriptions for circular
+            or linear topology tags (treating untagged sequences as linear); `True` or `False`
+            forces that topology across single-contig records.
+        per_file: When `False`, each sequence record becomes its own plasmid. When `True`, all
+            contigs in the input (or each group in `file_offsets`) are combined into one
+            multi-contig plasmid record.
+
+    References:
+        - Hyatt, D., Chen, G.-L., LoCascio, P. F., Land, M. L., Larimer, F. W., & Hauser, L. J.
+          (2010). Prodigal: prokaryotic gene recognition and translation initiation site
+          identification. *BMC Bioinformatics*, 11, 119.
 
     Examples:
         ```python
@@ -383,23 +393,23 @@ class Extractor(Tool[Seqs, Genomes]):
         record_names: Types.BytesArray | None = None,
         on_stage: Callable[[StageEvent], None] | None = None,
     ) -> Plasmids:
-        r"""Predict open reading frames and compile `seqs` into a Stage-1 `Genomes` batch.
+        r"""Predict open reading frames and compile `seqs` into a Stage-1 [`Genomes`][baclib.seq.genome.Genomes] batch.
 
         Args:
-            seqs: Input nucleotide `baclib.seq.models.Seqs` batch (use [`Archive.read_fasta`][plong.io.Archive.read_fasta]
-                to load FASTA files from disk).
-            file_offsets: Optional `(M + 1,)` `uint32` array giving contig start/end boundaries when
-                grouping multiple files under `per_file=True`.
-            record_names: Optional `(M,)` byte-string array overriding output plasmid names.
+            seqs: Input nucleotide [`Seqs`][baclib.seq.models.Seqs] batch (use
+                [`Archive.read_fasta`][plong.io.Archive.read_fasta] to load FASTA files from disk).
+            file_offsets: Optional contig boundary offsets when grouping multiple files under
+                `per_file=True`.
+            record_names: Optional byte-string array overriding output plasmid names.
             on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records after
-                `"ingest"`, `"genes"`, and `"genomes"`.
+                each internal step.
 
         Returns:
-            Stage-1 `baclib.seq.genome.Genomes` (`Plasmids`) batch containing one gene-order graph
-            per plasmid (including `0`-ORF plasmids).
+            Stage-1 [`Genomes`][baclib.seq.genome.Genomes] (`Plasmids`) batch containing one
+            gene-order graph per plasmid (including 0-ORF plasmids).
 
         Raises:
-            TypeError: If `seqs` is not a `baclib.seq.models.Seqs` instance.
+            TypeError: If `seqs` is not a [`Seqs`][baclib.seq.models.Seqs] instance.
             ValueError: If `file_offsets` or `record_names` do not match the contig count.
         """
         if not isinstance(seqs, Seqs):
@@ -451,6 +461,92 @@ class Extractor(Tool[Seqs, Genomes]):
             record_lengths_bp=rec_bps,
             record_circular=rec_circ,
         )
+        StageEvent.emit(
+            on_stage,
+            "genomes",
+            t0,
+            {
+                "n_plasmids": len(genomes),
+                "n_nodes": genomes.total_nodes,
+                "n_edges": genomes.total_edges,
+                "n_zero_orf": int(np.count_nonzero(genomes.node_lengths == 0)),
+            },
+        )
+        return genomes
+
+    def from_assemblies(
+        self,
+        assemblies: Assemblies,
+        /,
+        *,
+        on_stage: Callable[[StageEvent], None] | None = None,
+    ) -> Plasmids:
+        r"""Predict ORFs across unitigs of `assemblies` and project into Stage-1 [`Genomes`][baclib.seq.genome.Genomes] across overlaps.
+
+        Uses [`Assemblies.to_genomes`][baclib.seq.assembly.Assemblies.to_genomes] to bridge adjacent
+        genes across bidirected unitig overlap links in [Rust](https://www.rust-lang.org/),
+        preserving assembly record `names` and marking single-unitig self-loops and closed
+        single-walk circular assemblies as circular.
+
+        Args:
+            assemblies: Input [`Assemblies`][baclib.seq.assembly.Assemblies] batch (from
+                `plong assemble` or [GFA](https://gfa-spec.github.io/GFA-spec/)).
+            on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records.
+
+        Returns:
+            Stage-1 [`Genomes`][baclib.seq.genome.Genomes] (`Plasmids`) batch aligned 1-to-1 with
+            `assemblies`.
+        """
+        if not isinstance(assemblies, Assemblies):
+            raise TypeError(f"Extractor.from_assemblies expects Assemblies, got {type(assemblies).__name__}.")
+        t0 = time.perf_counter()
+        n_asm = len(assemblies)
+        act_contigs = assemblies.active_contigs
+        act_circ = assemblies.is_circular_nodes
+        rec_circ = np.zeros(n_asm, dtype=np.bool_)
+        rec_bps = np.zeros(n_asm, dtype=np.int64)
+        base_n = int(assemblies.node_offsets[0]) if len(assemblies.node_offsets) > 0 else 0
+        for i in range(n_asm):
+            n_s = int(assemblies.node_offsets[i]) - base_n
+            n_e = int(assemblies.node_offsets[i + 1]) - base_n
+            if n_e > n_s:
+                rec_bps[i] = int(np.sum(act_contigs.lengths[n_s:n_e], dtype=np.int64))
+                a_i = assemblies[i]
+                single_circ_node = (n_e - n_s == 1) and bool(act_circ[n_s])
+                single_circ_walk = len(a_i.paths) == 1 and bool(a_i.paths.is_circular[0])
+                rec_circ[i] = single_circ_node or single_circ_walk
+        StageEvent.emit(
+            on_stage,
+            "ingest",
+            t0,
+            {
+                "n_plasmids": n_asm,
+                "n_contigs": len(act_contigs),
+                "n_circular_plasmids": int(np.count_nonzero(rec_circ)),
+                "total_bp": int(np.sum(rec_bps)) if n_asm > 0 else 0,
+            },
+        )
+        if n_asm == 0:
+            return Genomes.empty()
+
+        t0 = time.perf_counter()
+        genes, n_trained, n_meta = self._predict_genes(act_contigs, act_circ)
+        StageEvent.emit(
+            on_stage,
+            "genes",
+            t0,
+            {
+                "n_orfs": len(genes),
+                "n_partial": int(np.count_nonzero(genes.is_partial)) if len(genes) > 0 else 0,
+                "n_trained_models": n_trained,
+                "n_meta_contigs": n_meta,
+            },
+        )
+
+        t0 = time.perf_counter()
+        genomes = assemblies.to_genomes(genes)
+        if not np.array_equal(genomes.circular, rec_circ):
+            genomes = genomes.replace(circular=rec_circ)
         StageEvent.emit(
             on_stage,
             "genomes",

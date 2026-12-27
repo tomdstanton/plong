@@ -1,11 +1,12 @@
 r"""Stage-2 plasmid compaction, protein homology, codon delta compression, and neighbor conservation.
 
-This module implements Stage 2 of `plong`: turning Stage-1 gene-order graphs (`Genomes`) into a
-compact [`PanPlasmids`][plong.compact.PanPlasmids] database using
-[`Compactor`][plong.compact.Compactor]. Rather than collapsing genes into hard orthogroup
-clusters up front, Stage 2 keeps every plasmid's exact circular or linear gene order while storing
-deduplicated DNA alleles (`CodonDeltas`), deduplicated protein sequences, a sparse BLOSUM62
-protein similarity matrix $H$, and per-protein neighbor-consistency scores $c_u$.
+Compiles Stage-1 gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes]) into a Stage-2
+[`PanPlasmids`][plong.compact.PanPlasmids] database using [`Compactor`][plong.compact.Compactor].
+Rather than collapsing genes into hard orthogroup clusters up front, Stage 2 keeps every plasmid's
+exact circular or linear gene order while storing deduplicated coding DNA alleles
+([`CodonDeltas`][baclib.seq.codons.CodonDeltas]), deduplicated proteins, a sparse
+[BLOSUM62](https://en.wikipedia.org/wiki/BLOSUM) similarity matrix $H$, and per-protein
+neighbor-consistency scores $c_u$.
 
 Pairwise protein similarity $H_{uv} \in [0, 1]$ normalizes the banded BLOSUM62 alignment score
 $S(u, v)$ against both self-alignment scores:
@@ -13,26 +14,19 @@ $S(u, v)$ against both self-alignment scores:
 $$H_{uv} = \operatorname{clip}\!\left(\frac{2\,S(u, v)}{S(u, u) + S(v, v)},\; 0,\; 1\right)$$
 
 retaining pairs whose aligned span covers at least `min_aa_coverage` of both proteins and whose
-amino-acid identity is at least `min_aa_identity` (capped to the top `max_homologs` neighbors per
-protein, with $H_{uu} = 1$).
-
-To separate conserved plasmid backbone genes from mobile cargo (such as insertion sequences or
-transposons that jump into many different loci), [`Compactor`][plong.compact.Compactor] scores
-how consistently each protein $u$ borders similar neighboring proteins on its $5'$ and $3'$ ends:
+identity is at least `min_aa_identity` (capped to `max_homologs` neighbors per protein, with
+$H_{uu} = 1$). To separate conserved backbones from mobile cargo, [`Compactor`][plong.compact.Compactor]
+scores how consistently each protein $u$ borders similar neighbors on its $5'$ and $3'$ ends:
 
 $$p_{u,e} = \frac{f_{u,e}^\top H f_{u,e} + w_0 p_0}{d_{u,e}^2 + w_0}, \qquad c_u = \operatorname{clip}\!\left(\frac{\sqrt{p_{u,5'}\, p_{u,3'}}}{\mu_u},\; 0,\; 1\right), \qquad \mu_u = \frac{\text{copy\_count}(u)}{\max(\text{plasmid\_count}(u), 1)}$$
 
-where $f_{u,e}(v)$ counts how many times end $e \in \{5', 3'\}$ of protein $u$ sits next to
-protein $v$ on the same contig, $d_{u,e} = \sum_v f_{u,e}(v)$, and $(w_0, p_0)$ are the smoothing
-weight (`prior_weight`) and neutral prior (`prior_purity`). Single-copy genes that keep the same
-neighbors score near $1$; multi-copy or mobile genes moving between unrelated contexts drop toward
-$0$. Summing $c_u$ and $1 - c_u$ over a plasmid's genes yields its backbone and cargo masses:
+where $f_{u,e}(v)$ counts occurrences of protein $v$ next to end $e \in \{5', 3'\}$ of protein $u$,
+$d_{u,e} = \sum_v f_{u,e}(v)$, and $(w_0, p_0)$ are `prior_weight` and `prior_purity`. Summing $c_u$
+and $1 - c_u$ over a plasmid's genes yields its backbone and cargo masses:
 
 $$M^{\text{bb}}_p = \sum_{i \in V_p} c_{u(i)}, \qquad M^{\text{cg}}_p = \sum_{i \in V_p} \operatorname{clip}(1 - c_{u(i)},\; 0,\; 1)$$
 
 Examples:
-    Compact two synthetic plasmids into a Stage-2 `PanPlasmids` database:
-
     ```python
     from baclib.seq.gene import GeneFinder
     from baclib.seq.models import Seqs
@@ -45,11 +39,8 @@ Examples:
     g2 = b"ATG" + (b"GTTAACATCCTGGAAGCTGACAAACTGGTTGAAATCCTGAAAGCTGTTGACGAAGCTATC" * 8) + b"TAA"
     dna = sp + sd + g1 + sp + sd + g2 + sp
     seqs = Seqs.from_parts([b"p_01 [topology=circular]", b"p_02 [topology=circular]"], [dna, dna])
-
-    genomes = Extractor(gene_finder=GeneFinder(meta=True))(seqs)
-    pan = Compactor()(genomes)
+    pan = Compactor()(Extractor(gene_finder=GeneFinder(meta=True))(seqs))
     assert len(pan) == 2 and pan.num_alleles == 2 and pan.num_proteins == 2
-    assert float(pan.backbone_masses[0]) > 0.0
     ```
 """
 
@@ -61,7 +52,7 @@ from typing import Any, ClassVar, Literal, Self
 import numpy as np
 from baclib.graph.clustering import LeidenClusterer
 from baclib.graph.models import Edge, Graph, Graphs, QuotientGraphs
-from baclib.hashing import BytesIndex
+from baclib.hashing import KeyedBase
 from baclib.interval import Intervals
 from baclib.math.sparse import CSRMatrix, PlusTimes
 from baclib.pipeline import Tool
@@ -106,12 +97,12 @@ class PanPlasmid[B: PanPlasmids = Any](Graph[B]):
 
     @property
     def intervals(self) -> Intervals:
-        r"""Zero-copy slice of per-ORF genomic `Intervals` for this plasmid."""
+        r"""Zero-copy slice of per-ORF genomic [`Intervals`][baclib.interval.Intervals] for this plasmid."""
         return self._node_batch_slice(self._batch.intervals)
 
     @property
     def allele_ids(self) -> Types.UInt32Array:
-        r"""Zero-copy slice of global `CodonDeltas` allele IDs for this plasmid."""
+        r"""Zero-copy slice of global [`CodonDeltas`][baclib.seq.codons.CodonDeltas] allele IDs for this plasmid."""
         return self._node_slice(self._batch.allele_ids)
 
     @property
@@ -120,32 +111,37 @@ class PanPlasmid[B: PanPlasmids = Any](Graph[B]):
         return self._node_slice(self._batch.protein_ids)
 
 
-class PanPlasmids[T: PanPlasmid = PanPlasmid](Graphs[T]):
+class PanPlasmids[T: PanPlasmid = PanPlasmid](Graphs[T], KeyedBase):
     r"""Stage-2 plasmid database storing gene-order graphs, compressed alleles, and protein homology.
 
     Each record represents one plasmid's circular or linear gene-order graph, while shared arrays
-    hold deduplicated coding alleles (`CodonDeltas`), unique amino-acid sequences, the sparse
-    BLOSUM62 protein similarity matrix $H$, and per-protein neighbor-consistency scores.
+    hold deduplicated coding alleles ([`CodonDeltas`][baclib.seq.codons.CodonDeltas]), unique
+    amino-acid sequences ([`Seqs`][baclib.seq.models.Seqs]), the sparse
+    [Compressed Sparse Row](https://en.wikipedia.org/wiki/Sparse_matrix#Compressed_sparse_row_(CSR,_CRS_or_Yale_format))
+    BLOSUM62 protein similarity matrix $H$ ([`CSRMatrix`][baclib.math.sparse.CSRMatrix]), and
+    per-protein neighbor-consistency scores.
 
     Attributes:
-        contig_indices: Per-gene 0-based source contig index (`uint32`).
-        intervals: Per-gene genomic coordinates and strands (`baclib.interval.Intervals`).
-        allele_ids: Per-gene index into shared `alleles` (`uint32`).
-        protein_ids: Per-gene index into shared `proteins` (`uint32`).
+        contig_indices: Per-gene 0-based source contig index.
+        intervals: Per-gene genomic coordinates and strands.
+        allele_ids: Per-gene index into shared `alleles`.
+        protein_ids: Per-gene index into shared `proteins`.
         names: Per-plasmid identifier byte strings.
-        lengths_bp: Per-plasmid total sequence length in base pairs (`int64`).
+        lengths_bp: Per-plasmid total sequence length in base pairs.
         circular: Per-plasmid boolean flag indicating circular replicons.
-        alleles: Shared lossless `baclib.seq.codons.CodonDeltas` store of unique coding DNA alleles.
-        proteins: Shared `baclib.seq.models.Seqs` batch of unique translated protein sequences.
-        allele_protein_ids: Maps each unique allele index to its unique protein index (`uint32`).
-        homology: Shared sparse `baclib.math.sparse.CSRMatrix` of self-normalized BLOSUM62 scores $H$.
-        protein_conservation: Per-protein neighbor-consistency score $c_u \in [0, 1]$ (`float32`).
-        protein_plasmid_counts: Number of distinct plasmids carrying each unique protein (`uint32`).
-        protein_copy_counts: Total gene occurrences of each unique protein across the cohort (`uint32`).
+        alleles: Shared lossless store of unique coding DNA alleles.
+        proteins: Shared batch of unique translated protein sequences.
+        allele_protein_ids: Maps each unique allele index to its unique protein index.
+        homology: Shared sparse matrix of self-normalized BLOSUM62 scores $H$.
+        protein_conservation: Per-protein neighbor-consistency score $c_u \in [0, 1]$.
+        protein_plasmid_counts: Number of distinct plasmids carrying each unique protein.
+        protein_copy_counts: Total gene occurrences of each unique protein across the cohort.
     """
 
     _node_fields: ClassVar[tuple[str, ...]] = ("contig_indices", "intervals", "allele_ids", "protein_ids")
     _record_fields: ClassVar[tuple[str, ...]] = ("names", "lengths_bp", "circular")
+    _key_field: ClassVar[str] = "names"
+    _key_skip_empty: ClassVar[bool] = True
     _shared_fields: ClassVar[tuple[str, ...]] = (
         "alleles",
         "proteins",
@@ -264,43 +260,21 @@ class PanPlasmids[T: PanPlasmid = PanPlasmid](Graphs[T]):
         return cg.astype(np.float32)
 
     def decode_active_seqs(self) -> Seqs[Any]:
-        r"""Reconstruct coding DNA `Seqs` for every active gene occurrence in this batch.
-
-        Returns:
-            `baclib.seq.models.Seqs` batch aligned 1-to-1 with `active_allele_ids`.
-        """
+        r"""Reconstruct coding DNA [`Seqs`][baclib.seq.models.Seqs] for every active gene occurrence."""
         return Seqs.empty() if self.total_nodes == 0 else self.alleles.to_seqs(self.active_allele_ids)
 
     def decode_plasmid_seqs(self, index: int) -> Seqs[Any]:
-        r"""Reconstruct coding DNA `Seqs` for the plasmid at `index`.
-
-        Args:
-            index: 0-based (or negative) plasmid index.
-
-        Returns:
-            `baclib.seq.models.Seqs` batch containing that plasmid's coding DNA sequences.
-        """
+        r"""Reconstruct coding DNA [`Seqs`][baclib.seq.models.Seqs] for the plasmid at `index`."""
         idx = self._resolve_index(index)
         n_s, n_e = int(self.node_offsets[idx]), int(self.node_offsets[idx + 1])
         return Seqs.empty() if n_e <= n_s else self.alleles.to_seqs(self.allele_ids[n_s:n_e])
 
     def active_proteins(self) -> Seqs[Any]:
-        r"""Return translated amino-acid `Seqs` for all active gene occurrences in this batch.
-
-        Returns:
-            `baclib.seq.models.Seqs` batch aligned 1-to-1 with `active_protein_ids`.
-        """
+        r"""Return translated amino-acid [`Seqs`][baclib.seq.models.Seqs] for all active gene occurrences."""
         return Seqs.empty() if self.total_nodes == 0 else self.proteins[self.active_protein_ids.astype(np.int32)]
 
     def plasmid_proteins(self, index: int) -> Seqs[Any]:
-        r"""Return translated amino-acid `Seqs` for the plasmid at `index`.
-
-        Args:
-            index: 0-based (or negative) plasmid index.
-
-        Returns:
-            `baclib.seq.models.Seqs` batch of proteins belonging to that plasmid.
-        """
+        r"""Return translated amino-acid [`Seqs`][baclib.seq.models.Seqs] for the plasmid at `index`."""
         idx = self._resolve_index(index)
         n_s, n_e = int(self.node_offsets[idx]), int(self.node_offsets[idx + 1])
         return Seqs.empty() if n_e <= n_s else self.proteins[self.protein_ids[n_s:n_e].astype(np.int32)]
@@ -345,23 +319,23 @@ class PanPlasmids[T: PanPlasmid = PanPlasmid](Graphs[T]):
             accumulate_weights: Forwarded to `Graphs.quotient` when `node_mask` is specified.
 
         Returns:
-            `baclib.graph.models.QuotientGraphs` batch linking neighboring unique proteins.
+            [`QuotientGraphs`][baclib.graph.models.QuotientGraphs] batch linking neighboring unique proteins.
         """
         if node_mask is not None:
             return super().quotient(node_mask, accumulate_weights=accumulate_weights)
         return self._quotient_by_groups(self.active_protein_ids)
 
     def collapse_groups(self, min_similarity: float = 0.70) -> Types.UInt32Array:
-        r"""Cluster homologous proteins on $H \ge \text{min\_similarity}$ using Leiden CPM.
+        r"""Cluster homologous proteins on $H \ge \text{min\_similarity}$ using [Leiden](https://en.wikipedia.org/wiki/Leiden_algorithm) CPM.
 
         Args:
-            min_similarity: Minimum BLOSUM62 similarity edge weight and CPM density in `(0.0, 1.0]`.
+            min_similarity: Minimum BLOSUM62 similarity edge weight and CPM density in (0, 1].
 
         Returns:
-            1D `uint32` array giving the representative protein ID for each active gene occurrence.
+            Representative protein ID for each active gene occurrence.
 
         Raises:
-            ValueError: If `min_similarity` is outside `(0.0, 1.0]`.
+            ValueError: If `min_similarity` is outside (0, 1].
         """
         sim_f = float(min_similarity)
         if not (0.0 < sim_f <= 1.0):
@@ -382,13 +356,13 @@ class PanPlasmids[T: PanPlasmid = PanPlasmid](Graphs[T]):
         return rep_prot[self.active_protein_ids]
 
     def collapse(self, min_similarity: float = 0.70) -> QuotientGraphs:
-        r"""Transiently collapse homologous proteins via Leiden CPM on `homology >= min_similarity`.
+        r"""Transiently collapse homologous proteins via [`LeidenClusterer`][baclib.graph.clustering.LeidenClusterer] on `homology >= min_similarity`.
 
         Args:
-            min_similarity: Minimum self-normalized BLOSUM62 similarity and CPM cluster density in `(0.0, 1.0]`.
+            min_similarity: Minimum self-normalized BLOSUM62 similarity and CPM cluster density in (0, 1].
 
         Returns:
-            A collapsed `baclib.graph.models.QuotientGraphs` batch whose `node_types` hold representative protein IDs.
+            A collapsed [`QuotientGraphs`][baclib.graph.models.QuotientGraphs] batch whose `node_types` hold representative protein IDs.
         """
         return self._quotient_by_groups(self.collapse_groups(min_similarity))
 
@@ -427,22 +401,29 @@ class PanPlasmids[T: PanPlasmid = PanPlasmid](Graphs[T]):
 
 
 class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
-    r"""Stage-2 tool that compiles Stage-1 `Genomes` into a [`PanPlasmids`][plong.compact.PanPlasmids] database.
+    r"""Stage-2 tool that compiles Stage-1 [`Genomes`][baclib.seq.genome.Genomes] into [`PanPlasmids`][plong.compact.PanPlasmids].
 
-    Deduplicates coding DNA and translated proteins, builds (or incrementally extends) the sparse
-    BLOSUM62 protein homology matrix $H$, compresses coding alleles into lossless `CodonDeltas`,
-    and scores per-protein $5'/3'$ neighbor consistency $c_u$.
+    Deduplicates coding DNA and translated proteins, builds or extends the sparse
+    [BLOSUM62](https://en.wikipedia.org/wiki/BLOSUM) protein homology matrix $H$ via
+    [`PairwiseAligner`][baclib.seq.align.pairwise.PairwiseAligner], compresses coding alleles into
+    lossless [`CodonDeltas`][baclib.seq.codons.CodonDeltas], and scores per-protein $5'/3'$
+    neighbor consistency $c_u$.
 
     Attributes:
-        min_aa_identity: Minimum amino-acid sequence identity in `[0, 1]` for retaining a homology edge.
-        min_aa_coverage: Minimum aligned fraction of both proteins in `[0, 1]` for a homology edge.
-        max_homologs: Maximum off-diagonal homologous neighbors kept per protein (`0` disables cap).
-        keyframe_similarity: Minimum protein similarity in `[0, 1]` for choosing reference keyframes
+        min_aa_identity: Minimum amino-acid sequence identity in [0, 1] for retaining a homology edge.
+        min_aa_coverage: Minimum aligned fraction of both proteins in [0, 1] for a homology edge.
+        max_homologs: Maximum off-diagonal homologous neighbors kept per protein (0 disables cap).
+        keyframe_similarity: Minimum protein similarity in [0, 1] for choosing reference keyframes
             during `CodonDeltas` compression.
         prior_weight: Pseudocount weight $w_0 \ge 0$ stabilizing conservation scores for rare genes.
         prior_purity: Neutral prior score $p_0 \in [0, 1]$ pulled toward when a gene has low degree.
-        on_duplicate: Policy for duplicate plasmid names within incoming inputs or against `base`
-            (`"error"`, `"skip"`, or `"keep"`).
+        on_duplicate: Policy for duplicate plasmid names within incoming inputs or against `base`.
+
+    References:
+        - Henikoff, S., & Henikoff, J. G. (1992). Amino acid substitution matrices from protein
+          blocks. *PNAS*, 89(22), 10915-10919.
+        - Steinegger, M., & Söding, J. (2017). MMseqs2 enables sensitive protein sequence searching
+          for the analysis of massive data sets. *Nature Biotechnology*, 35(11), 1026-1028.
     """
 
     streamable: ClassVar[bool] = False
@@ -483,7 +464,7 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
     def _reconcile_duplicates(self, plasmids: Plasmids, base: PanPlasmids | None) -> Plasmids:
         if self.on_duplicate == "keep" or len(plasmids) == 0:
             return plasmids
-        base_idx = BytesIndex.build(base.names) if (base is not None and len(base) > 0) else None
+        base_idx = base.key_index() if (base is not None and len(base) > 0) else None
         seen: set[bytes] = set()
         dups: list[bytes] = []
         keep = np.ones(len(plasmids), dtype=np.bool_)
@@ -539,21 +520,21 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
     ) -> tuple[CSRMatrix, int, int, int]:
         r"""Build a sparse self-normalized BLOSUM62 protein homology matrix $H$.
 
-        Prefilters candidate pairs with $k$-mer minimizers ($k = 7$), fast-scores ungapped
+        Prefilters candidate pairs with reduced-alphabet minimizers ($k = 7$), fast-scores ungapped
         high-identity hits, and runs banded BLOSUM62 alignment on remaining candidates.
 
         Args:
-            queries: Query amino-acid `baclib.seq.models.Seqs` batch.
+            queries: Query amino-acid [`Seqs`][baclib.seq.models.Seqs] batch.
             targets: Optional target protein batch (`None` performs symmetric all-vs-all on `queries`).
-            min_aa_identity: Minimum pairwise amino-acid identity in `[0, 1]`.
-            min_aa_coverage: Minimum bidirectional alignment span coverage in `[0, 1]`.
-            max_homologs: Maximum off-diagonal hits kept per query row (`0` keeps all hits).
-            include_diagonal: When `True` in self mode, populate the diagonal with $1.0$.
+            min_aa_identity: Minimum pairwise amino-acid identity in [0, 1].
+            min_aa_coverage: Minimum bidirectional alignment span coverage in [0, 1].
+            max_homologs: Maximum off-diagonal hits kept per query row (0 keeps all hits).
+            include_diagonal: When `True` in self mode, populate the diagonal with 1.0.
             on_progress: Optional callback receiving progress strings during tiling and alignment.
 
         Returns:
             Tuple `(homology, n_candidates, n_fastpath, n_aligned)` containing the sparse
-            `CSRMatrix` and candidate/fast-path/DP alignment pair counts.
+            [`CSRMatrix`][baclib.math.sparse.CSRMatrix] and candidate, fast-path, and DP pair counts.
         """
         is_self = targets is None
         eff_targets = queries if is_self else targets
@@ -566,27 +547,20 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
         t_self = q_self if is_self else mat.self_scores(eff_targets)
         diag = np.where(q_self > 0, 1.0, 0.0).astype(np.float64) if (is_self and include_diagonal) else None
 
-        def _empty() -> CSRMatrix:
-            return cls._finalize_homology_csr(
-                n_q,
-                n_t,
-                Types.EMPTY_I32,
-                Types.EMPTY_I32,
-                Types.EMPTY_F64,
-                max_homologs=max_homologs,
-                is_self=is_self,
-                diag=diag,
-            )
-
+        empty_csr = (
+            CSRMatrix.empty(n_q, n_t).with_diagonal(diag)
+            if (is_self and diag is not None)
+            else CSRMatrix.empty(n_q, n_t)
+        )
         if is_self and n_q <= 1:
-            return _empty(), 0, 0, 0
+            return empty_csr, 0, 0, 0
         if on_progress is not None:
             on_progress(f"homology · indexing {n_t:,} unique proteins (MMSEQS k={cls._HOMOLOGY_K})...")
         seeder = MinimizerSeeder(alphabet=Alphabet.MMSEQS, k=cls._HOMOLOGY_K, w=1, canonical=False)
         q_seeds = seeder(queries)
         t_seeds = q_seeds if is_self else seeder(eff_targets)
         if q_seeds.total_elements == 0 or t_seeds.total_elements == 0:
-            return _empty(), 0, 0, 0
+            return empty_csr, 0, 0, 0
         t_seeds.sorted_soa()
         finder = AnchorFinder(
             k=cls._HOMOLOGY_K,
@@ -635,7 +609,7 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
             cand_off_parts.append(off)
 
         if not cand_q_parts:
-            return _empty(), 0, 0, 0
+            return empty_csr, 0, 0, 0
 
         cand_q = np.concatenate(cand_q_parts) if len(cand_q_parts) > 1 else cand_q_parts[0]
         cand_t = np.concatenate(cand_t_parts) if len(cand_t_parts) > 1 else cand_t_parts[0]
@@ -924,13 +898,13 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
         on_stage: Callable[[StageEvent], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> PanPlasmids:
-        r"""Compile Stage-1 `Genomes` into a new or incrementally extended [`PanPlasmids`][plong.compact.PanPlasmids].
+        r"""Compile Stage-1 [`Genomes`][baclib.seq.genome.Genomes] into a new or incrementally extended [`PanPlasmids`][plong.compact.PanPlasmids].
 
         Args:
-            plasmids: Incoming Stage-1 `baclib.seq.genome.Genomes` batch.
-            base: Optional existing Stage-2 `PanPlasmids` database to extend incrementally.
+            plasmids: Incoming Stage-1 [`Genomes`][baclib.seq.genome.Genomes] batch.
+            base: Optional existing Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database to extend.
             on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records after
-                `"ingest"`, `"deduplicate"`, `"homology"`, `"codons"`, and `"conservation"`.
+                each internal step.
             on_progress: Optional callback receiving progress strings across stages and homology tiles.
 
         Returns:

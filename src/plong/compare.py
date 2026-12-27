@@ -1,15 +1,18 @@
 r"""Stage-3 pairwise plasmid comparison: gene-order alignment, backbone/cargo decomposition, and codon divergence.
 
 [`Comparator`][plong.compare.Comparator] compares plasmids inside a Stage-2
-[`PanPlasmids`][plong.compact.PanPlasmids] database in four steps and returns a sparse
+[`PanPlasmids`][plong.compact.PanPlasmids] database in four sequential steps and returns a sparse
 [`PlasmidComparisons`][plong.compare.PlasmidComparisons] table:
 
 1. **Candidate screening**: builds a conservation-floored similarity kernel
    $H_{\text{eff}} = D_{\tilde{c}}^{1/2} H D_{\tilde{c}}^{1/2}$ with
    $\tilde{c}_u = \max(c_u, c_{\text{floor}})$ and keeps pairs whose max-containment overlap meets
    `min_prefilter_sim` (up to `max_candidates` neighbors per plasmid).
-2. **Gene-order graph alignment**: matches homologous genes 1-to-1 with `baclib.graph.matching.SparseFAQ`,
-   maximizing $\lambda_e \sum_{c=0}^{2} \operatorname{tr}(A^{(c)} P (B^{(c)})^\top P^\top) + \lambda_n \operatorname{tr}(C^\top P)$
+2. **Gene-order graph alignment**: matches homologous genes 1-to-1 by solving a sparse
+   [quadratic assignment problem](https://en.wikipedia.org/wiki/Quadratic_assignment_problem) with
+   [`SparseFAQ`][baclib.graph.matching.SparseFAQ] ([Frank-Wolfe](https://en.wikipedia.org/wiki/Frank%E2%80%93Wolfe_algorithm)
+   optimization), maximizing
+   $\lambda_e \sum_{c=0}^{2} \operatorname{tr}(A^{(c)} P (B^{(c)})^\top P^\top) + \lambda_n \operatorname{tr}(C^\top P)$
    across all three bidirected gene-edge orientations using node weights $\sqrt{c_u}$. Because the
    three orientation channels are unchanged by circular rotation or whole-plasmid reverse
    complementation, circular plasmids align without needing a fixed start coordinate.
@@ -23,11 +26,13 @@ r"""Stage-3 pairwise plasmid comparison: gene-order alignment, backbone/cargo de
 
    where $M^{\text{bb}}$ and $M^{\text{cg}}$ are the per-plasmid backbone and cargo masses, and
    inversions count relative strand-sign flips along matched runs.
-4. **Whole-plasmid coding divergence**: aggregates Modified Nei–Gojobori synonymous and
-   non-synonymous counts across unique matched allele pairs ($p_N = \Delta_{\text{nonsyn}} / S_{\text{nonsyn}}$,
-   $p_S = \Delta_{\text{syn}} / S_{\text{syn}}$), optionally applies the Jukes–Cantor correction
-   $d = -\frac{3}{4}\ln(1 - \frac{4}{3}p)$ (`NaN` if $S \le 0$ or $p \ge 0.75$), and computes
-   coding nucleotide identity:
+4. **Whole-plasmid coding divergence**: aggregates Modified Nei-Gojobori
+   [synonymous and non-synonymous](https://en.wikipedia.org/wiki/Ka/Ks_ratio) counts across unique
+   matched allele pairs ($p_N = \Delta_{\text{nonsyn}} / S_{\text{nonsyn}}$,
+   $p_S = \Delta_{\text{syn}} / S_{\text{syn}}$), optionally applies the
+   [Jukes-Cantor](https://en.wikipedia.org/wiki/Models_of_DNA_evolution#JC69_model_(Jukes_and_Cantor_1969))
+   correction $d = -\frac{3}{4}\ln(1 - \frac{4}{3}p)$ (NaN if $S \le 0$ or $p \ge 0.75$), and
+   computes coding [Average Nucleotide Identity](https://en.wikipedia.org/wiki/Average_nucleotide_identity) (ANI):
 
    $$\mathrm{ANI} = \frac{\max(0,\; 3 N_{\text{codons}} - N_{\text{diff}})}{3 N_{\text{codons}} + B_{\text{indel}}}$$
 
@@ -65,7 +70,7 @@ from typing import Any, ClassVar, Literal, Self
 
 import numpy as np
 from baclib.graph.matching import GraphMatchings, SparseFAQ
-from baclib.hashing import BytesIndex
+from baclib.hashing import KeyedBase
 from baclib.math.sparse import CSRMatrix, PlusTimes
 from baclib.pipeline import Tool
 from baclib.seq.genome import GeneEdge
@@ -117,16 +122,19 @@ class PlasmidSummary(View["PlasmidSummaries"]):
     backbone_mass: Column[float] = Column("backbone_masses", float)
 
 
-class PlasmidSummaries(Batch[PlasmidSummary]):
+class PlasmidSummaries(Batch[PlasmidSummary], KeyedBase):
     r"""Shared per-plasmid metadata table attached to Stage-3 comparisons, Stage-4 clusters, and search hits.
 
     Attributes:
         names: Fixed-width byte strings naming each plasmid.
-        lengths_bp: Total length in base pairs for each plasmid (`int64`).
-        gene_counts: Number of genes per plasmid (`uint32`).
-        circular: Circularity flags per plasmid (`bool`).
-        backbone_masses: Total backbone conservation mass $M^{\text{bb}}_p$ per plasmid (`float32`).
+        lengths_bp: Total length in base pairs for each plasmid.
+        gene_counts: Number of genes per plasmid.
+        circular: Circularity flags per plasmid.
+        backbone_masses: Total backbone conservation mass $M^{\text{bb}}_p$ per plasmid.
     """
+
+    _key_field: ClassVar[str] = "names"
+    _key_skip_empty: ClassVar[bool] = True
 
     names: Types.BytesArray = field(default_factory=lambda: Types.EMPTY_BYTES)
     lengths_bp: Types.Int64Array = field(default_factory=lambda: Types.EMPTY_I64)
@@ -139,8 +147,8 @@ class PlasmidSummaries(Batch[PlasmidSummary]):
         r"""Build plasmid metadata summaries from a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] batch.
 
         Args:
-            pan: Source Stage-2 `PanPlasmids` database.
-            backbone_masses: Precomputed `(len(pan),)` `float32` backbone mass array.
+            pan: Source Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
+            backbone_masses: Precomputed per-plasmid backbone mass array.
 
         Returns:
             Populated [`PlasmidSummaries`][plong.compare.PlasmidSummaries] batch.
@@ -182,13 +190,13 @@ class Decomps(Batch[Decomp]):
     r"""Columnar batch of pairwise backbone, containment, cargo, synteny, and rearrangement metrics.
 
     Attributes:
-        backbone_sims: Symmetric backbone similarities $S_{\text{bb}}$ (`float32`).
-        containments: Maximum directional containments $C_{\max}$ (`float32`).
-        min_containments: Minimum directional containments $C_{\min}$ (`float32`).
-        cargo_sims: Collinear cargo similarities $S_{\text{cg}}$ (`float32`).
-        synteny_sims: Collinear neighbor-step fractions $S_{\text{syn}}$ (`float32`).
-        inversions: Inversion counts (`uint32`).
-        indel_blocks: Contiguous unmatched gene-block counts (`uint32`).
+        backbone_sims: Symmetric backbone similarities $S_{\text{bb}}$.
+        containments: Maximum directional containments $C_{\max}$.
+        min_containments: Minimum directional containments $C_{\min}$.
+        cargo_sims: Collinear cargo similarities $S_{\text{cg}}$.
+        synteny_sims: Collinear neighbor-step fractions $S_{\text{syn}}$.
+        inversions: Inversion counts.
+        indel_blocks: Contiguous unmatched gene-block counts.
     """
 
     backbone_sims: Types.Float32Array = field(default_factory=lambda: Types.EMPTY_F32)
@@ -207,11 +215,11 @@ class Divergence(View["Divergences"]):
         aligned_codons: Total aligned ungapped sense codons across matched genes.
         nt_diffs: Total nucleotide substitutions across aligned codons.
         indel_bp: Total inserted or deleted coding base pairs across matched genes.
-        syn_diffs: Estimated synonymous substitutions (Modified Nei–Gojobori).
-        nonsyn_diffs: Estimated non-synonymous substitutions (Modified Nei–Gojobori).
-        dn: Non-synonymous substitution rate $d_N$ (`NaN` if undefined or saturated).
-        ds: Synonymous substitution rate $d_S$ (`NaN` if undefined or saturated).
-        ani: Coding nucleotide identity $\mathrm{ANI} \in [0, 1]$ (`NaN` when no aligned bases exist).
+        syn_diffs: Estimated synonymous substitutions (Modified Nei-Gojobori).
+        nonsyn_diffs: Estimated non-synonymous substitutions (Modified Nei-Gojobori).
+        dn: Non-synonymous substitution rate $d_N$ (NaN if undefined or saturated).
+        ds: Synonymous substitution rate $d_S$ (NaN if undefined or saturated).
+        ani: Coding nucleotide identity $\mathrm{ANI} \in [0, 1]$ (NaN when no aligned bases exist).
     """
 
     __slots__ = ()
@@ -230,14 +238,14 @@ class Divergences(Batch[Divergence]):
     r"""Columnar batch of whole-plasmid coding SNP, indel, $d_N$/$d_S$, and ANI metrics.
 
     Attributes:
-        aligned_codons: Total aligned sense codons per pair (`uint32`).
-        nt_diffs: Total nucleotide substitutions across aligned codons (`uint32`).
-        indel_bp: Total coding indel base pairs (`uint32`).
-        syn_diffs: Synonymous substitution counts (`float32`).
-        nonsyn_diffs: Non-synonymous substitution counts (`float32`).
-        dn: Non-synonymous substitution rates $d_N$ (`float32`).
-        ds: Synonymous substitution rates $d_S$ (`float32`).
-        anis: Coding nucleotide identities (`float32`).
+        aligned_codons: Total aligned sense codons per pair.
+        nt_diffs: Total nucleotide substitutions across aligned codons.
+        indel_bp: Total coding indel base pairs.
+        syn_diffs: Synonymous substitution counts.
+        nonsyn_diffs: Non-synonymous substitution counts.
+        dn: Non-synonymous substitution rates $d_N$.
+        ds: Synonymous substitution rates $d_S$.
+        anis: Coding nucleotide identities.
     """
 
     aligned_codons: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
@@ -251,7 +259,7 @@ class Divergences(Batch[Divergence]):
 
     @property
     def omega(self) -> Types.Float32Array:
-        r"""Whole-plasmid selective pressure ratio $d_N / d_S$ (`NaN` where $d_S \le 0$ or non-finite)."""
+        r"""Whole-plasmid selective pressure ratio $d_N / d_S$ (NaN where $d_S \le 0$ or non-finite)."""
         if len(self) == 0:
             return Types.EMPTY_F32
         valid = np.isfinite(self.dn) & np.isfinite(self.ds) & (self.ds > np.float32(0.0))
@@ -293,7 +301,7 @@ class PlasmidComparison(View["PlasmidComparisons"]):
         return self._batch.target_nodes[off : off + int(self._batch.lengths[self._index])]
 
     def __len__(self) -> int:
-        r"""Number of stored 1-to-1 aligned gene pairs (`0` if alignments were omitted)."""
+        r"""Number of stored 1-to-1 aligned gene pairs (0 if alignments were omitted)."""
         return int(self._batch.lengths[self._index])
 
 
@@ -305,16 +313,16 @@ class PlasmidComparisons(RaggedBatch[PlasmidComparison]):
     1-to-1 aligned gene index pairs (`query_nodes`, `target_nodes`).
 
     Attributes:
-        query_indices: 0-based query plasmid indices into `plasmids` (`uint32`).
-        target_indices: 0-based target plasmid indices into `plasmids` (`uint32`).
-        matched_genes: Number of aligned homologous gene pairs per comparison (`uint32`).
-        flags: Packed `uint8` [`PlasmidComparisonFlags`][plong.compare.PlasmidComparisonFlags] masks.
+        query_indices: 0-based query plasmid indices into `plasmids`.
+        target_indices: 0-based target plasmid indices into `plasmids`.
+        matched_genes: Number of aligned homologous gene pairs per comparison.
+        flags: Packed [`PlasmidComparisonFlags`][plong.compare.PlasmidComparisonFlags] masks.
         decomps: Nested [`Decomps`][plong.compare.Decomps] batch aligned 1-to-1 with rows.
         divergences: Nested [`Divergences`][plong.compare.Divergences] batch aligned 1-to-1 with rows.
-        query_nodes: Flat ragged array of local query gene indices (`int32`).
-        target_nodes: Flat ragged array of local target gene indices (`int32`).
-        offsets: Row start offsets into `query_nodes` and `target_nodes` (`int32`).
-        lengths: Number of stored aligned gene pairs per row (`int32`).
+        query_nodes: Flat ragged array of local query gene indices.
+        target_nodes: Flat ragged array of local target gene indices.
+        offsets: Row start offsets into `query_nodes` and `target_nodes`.
+        lengths: Number of stored aligned gene pairs per row.
         plasmids: Shared [`PlasmidSummaries`][plong.compare.PlasmidSummaries] cohort metadata.
     """
 
@@ -376,20 +384,20 @@ class PlasmidComparisons(RaggedBatch[PlasmidComparison]):
         symmetric: bool = True,
         exclude_asymmetric_containment: bool = False,
     ) -> CSRMatrix:
-        r"""Convert one comparison metric column into an `(M, M)` sparse `CSRMatrix`.
+        r"""Convert one comparison metric column into a square sparse [`CSRMatrix`][baclib.math.sparse.CSRMatrix].
 
         Args:
-            metric: Similarity channel (`"backbone"`, `"containment"`, `"cargo"`, `"synteny"`, or `"ani"`).
+            metric: Similarity channel to extract.
             min_similarity: Minimum metric value required to keep an edge.
             symmetric: When `True`, mirror `(q, t)` onto `(t, q)` for undirected clustering.
             exclude_asymmetric_containment: When `True`, drop pairs flagged with
                 `ASYMMETRIC_CONTAINMENT` so fragments and cointegrates do not bridge unrelated clusters.
 
         Returns:
-            `(num_plasmids, num_plasmids)` `baclib.math.sparse.CSRMatrix`.
+            Square [`CSRMatrix`][baclib.math.sparse.CSRMatrix] of shape `(num_plasmids, num_plasmids)`.
 
         Raises:
-            ValueError: If `metric` is not one of the five supported metric names.
+            ValueError: If `metric` is not one of the supported metric names.
         """
         spec = self._METRIC_COLUMNS.get(metric)
         if spec is None:
@@ -453,21 +461,32 @@ class Comparator(Tool[PanPlasmids, PlasmidComparisons]):
     r"""Stage-3 tool aligning plasmid gene-order graphs and computing backbone, cargo, and SNP divergence.
 
     Attributes:
-        min_prefilter_sim: Minimum max-containment overlap in `[0, 1]` to pass candidate screening.
-        max_candidates: Maximum candidate neighbors screened per plasmid (`0` disables the cap).
+        min_prefilter_sim: Minimum max-containment overlap in [0, 1] to pass candidate screening.
+        max_candidates: Maximum candidate neighbors screened per plasmid (0 disables the cap).
         conservation_floor: Minimum effective conservation weight $c_{\text{floor}} \in [0, 1]$ used
             during candidate screening so mobile-only plasmids can still be screened.
-        node_weight: Weight $\lambda_n \ge 0$ on gene similarity in the `SparseFAQ` objective.
-        edge_weight: Weight $\lambda_e \ge 0$ on synteny adjacency preservation in `SparseFAQ`.
+        node_weight: Weight $\lambda_n \ge 0$ on gene similarity in [`SparseFAQ`][baclib.graph.matching.SparseFAQ].
+        edge_weight: Weight $\lambda_e \ge 0$ on synteny preservation in [`SparseFAQ`][baclib.graph.matching.SparseFAQ].
         min_gain: Minimum marginal `SparseFAQ` gain required to match an isolated gene pair.
-        max_iter: Maximum Frank–Wolfe iterations per pair in `SparseFAQ`.
+        max_iter: Maximum [Frank-Wolfe](https://en.wikipedia.org/wiki/Frank%E2%80%93Wolfe_algorithm) iterations per pair.
         tol: Convergence tolerance on relative objective change in `SparseFAQ`.
         min_similarity: Minimum $\max(S_{\text{bb}}, C_{\max}, S_{\text{cg}})$ required to retain a pair.
         min_matched_genes: Minimum aligned homologous gene pairs required to retain a comparison.
-        kappa: Kimura transition/transversion rate ratio for Modified Nei–Gojobori (`None` estimates
-            from data).
-        jukes_cantor: Whether to apply the Jukes–Cantor multiple-hit correction to $d_N$ and $d_S$.
+        kappa: [Kimura two-parameter](https://en.wikipedia.org/wiki/Models_of_DNA_evolution#K80_model_(Kimura_1980))
+            transition/transversion ratio for Modified Nei-Gojobori (`None` estimates empirically).
+        jukes_cantor: Whether to apply the [Jukes-Cantor](https://en.wikipedia.org/wiki/Models_of_DNA_evolution#JC69_model_(Jukes_and_Cantor_1969))
+            multiple-hit correction to $d_N$ and $d_S$.
         store_alignments: Whether to persist ragged 1-to-1 `(query_nodes, target_nodes)` index arrays.
+
+    References:
+        - Vogelstein, J. T., Conroy, J. M., Lyzinski, V., Podrazik, L. J., Kratzer, S. G.,
+          Harley, E. T., Fishkind, D. E., Vogelstein, R. J., & Priebe, C. E. (2015). Fast
+          approximate quadratic programming for graph matching. *PLOS ONE*, 10(4), e0121002.
+        - Nei, M., & Gojobori, T. (1986). Simple methods for estimating the numbers of synonymous
+          and nonsynonymous nucleotide substitutions. *Molecular Biology and Evolution*, 3(5), 418-426.
+        - Kimura, M. (1980). A simple method for estimating evolutionary rates of base
+          substitutions through comparative studies of nucleotide sequences. *Journal of Molecular
+          Evolution*, 16(2), 111-120.
     """
 
     streamable: ClassVar[bool] = False
@@ -521,7 +540,6 @@ class Comparator(Tool[PanPlasmids, PlasmidComparisons]):
                 raise IndexError(f"Query index out of bounds for PanPlasmids of length {m}.")
             return np.unique(raw_i).astype(np.uint32)
 
-        name_idx: BytesIndex | None = None
         resolved: list[int] = []
         for item in queries:
             if isinstance(item, (int, np.integer)):
@@ -530,10 +548,8 @@ class Comparator(Tool[PanPlasmids, PlasmidComparisons]):
                     raise IndexError(f"Query index {int(item)} out of bounds for PanPlasmids of length {m}.")
                 resolved.append(idx)
             else:
-                if name_idx is None:
-                    name_idx = BytesIndex.build(pan.names)
                 raw_b = item.encode("utf-8") if isinstance(item, str) else bytes(item)
-                pos = name_idx.get(raw_b, -1)
+                pos = pan.key_index().get(raw_b, -1)
                 if pos < 0:
                     raise KeyError(f"Query plasmid accession not found: {raw_b.decode('utf-8', 'replace')!r}.")
                 resolved.append(pos)
@@ -933,11 +949,11 @@ class Comparator(Tool[PanPlasmids, PlasmidComparisons]):
         r"""Compare plasmids inside a Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
 
         Args:
-            pan: Stage-2 `PanPlasmids` database.
+            pan: Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] database.
             queries: Optional plasmid indices or accession names restricting query rows (`None`
                 compares all upper-triangle pairs $0 \le q < t < M$).
             on_stage: Optional callback receiving [`StageEvent`][plong.io.StageEvent] records after
-                `"prefilter"`, `"align"`, `"decompose"`, and `"divergence"`.
+                each internal step.
 
         Returns:
             Sparse [`PlasmidComparisons`][plong.compare.PlasmidComparisons] table of retained pairs.

@@ -65,7 +65,7 @@ features = [
 ]
 
 [project.theme.icon]
-logo = "lucide/package"
+logo = "lucide/circles-small"
 repo = "fontawesome/brands/github"
 
 [project.theme.font]
@@ -184,6 +184,7 @@ paths = ["src"]
 inventories = [
   "https://docs.python.org/3/objects.inv",
   "https://numpy.org/doc/stable/objects.inv",
+  "https://tomdstanton.github.io/baclib/objects.inv",
 ]
 
 [project.plugins.mkdocstrings.handlers.python.options]
@@ -218,6 +219,7 @@ pymdownx.caret = {}
 pymdownx.details = {}
 pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
 pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.emoji.options.custom_icons = ["docs/overrides/.icons"]
 pymdownx.highlight.anchor_linenums = true
 pymdownx.highlight.line_spans = "__span"
 pymdownx.highlight.pygments_lang_class = true

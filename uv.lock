@@ -73,7 +73,8 @@ requires-dist = [{ name = "numpy", specifier = ">=2.4" }]
 [package.metadata.requires-dev]
 dev = [
     { name = "baclib" },
-    { name = "cassetter", specifier = ">=0.17.0" },
+    { name = "marimo", specifier = ">=0.26.1" },
+    { name = "markdown-exec", specifier = ">=1.14.0" },
     { name = "mkdocstrings", extras = ["python"] },
     { name = "prek" },
     { name = "pytest", specifier = ">=8.0.0" },
@@ -83,11 +84,14 @@ dev = [
     { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "ty" },
+    { name = "xy", specifier = ">=0.0.11" },
     { name = "zensical", specifier = ">=0.0.46" },
 ]
 docs = [
     { name = "baclib" },
+    { name = "markdown-exec", specifier = ">=1.14.0" },
     { name = "mkdocstrings", extras = ["python"] },
+    { name = "xy", specifier = ">=0.0.11" },
     { name = "zensical", specifier = ">=0.0.46" },
 ]
 lint = [
@@ -97,7 +101,6 @@ lint = [
 ]
 test = [
     { name = "baclib" },
-    { name = "cassetter", specifier = ">=0.17.0" },
     { name = "pytest", specifier = ">=8.0.0" },
     { name = "pytest-benchmark", specifier = ">=5.1.0" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
@@ -107,6 +110,7 @@ test = [
 typing = [
     { name = "baclib" },
     { name = "ty" },
+    { name = "xy", specifier = ">=0.0.11" },
 ]
 
 [[package]]
@@ -1467,6 +1471,7 @@ source = { editable = "../clio" }
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "markdown-exec", specifier = ">=1.14.0" },
     { name = "mkdocstrings", extras = ["python"] },
     { name = "prek" },
     { name = "pytest", specifier = ">=8.0.0" },
@@ -1476,10 +1481,13 @@ dev = [
     { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "ty" },
+    { name = "xy", specifier = ">=0.0.11" },
     { name = "zensical", specifier = ">=0.1.5" },
 ]
 docs = [
+    { name = "markdown-exec", specifier = ">=1.14.0" },
     { name = "mkdocstrings", extras = ["python"] },
+    { name = "xy", specifier = ">=0.0.11" },
     { name = "zensical", specifier = ">=0.1.5" },
 ]
 lint = [
@@ -1493,7 +1501,12 @@ test = [
     { name = "pytest-testmon", specifier = ">=2.1.0" },
     { name = "pytest-xdist" },
 ]
-typing = [{ name = "ty" }]
+typing = [
+    { name = "pytest", specifier = ">=8.0.0" },
+    { name = "pytest-benchmark", specifier = ">=5.1.0" },
+    { name = "ty" },
+    { name = "xy", specifier = ">=0.0.11" },
+]
 
 [[package]]
 name = "pydantic"
@@ -1826,7 +1839,6 @@ dependencies = [
     { name = "pandas" },
     { name = "pyarrow" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2f/4f/0560070528cec546daf65bb9372e0d090c785b04713440f02e5b68b5e5f8/tabled-0.1.37.tar.gz", hash = "sha256:d8cf1ec476770a6fb7b031f9f4288129fd578cd43228de7312ebe24f8027c40d", size = 114260, upload-time = "2026-12-06T11:25:39.049Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f7/15/b6a8fbb6af97b71085ee4aab0ffcf90e6e6575c4ffdb570f37942103664e/tabled-0.1.37-py3-none-any.whl", hash = "sha256:340a5579441dee9855ad32dbb5d74c99285e95dda60b880b18c313038c9c645d", size = 77798, upload-time = "2026-12-06T11:25:38.156Z" },
 ]

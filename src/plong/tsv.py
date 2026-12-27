@@ -1,9 +1,12 @@
-r"""Tab-separated (`TSV`) writers and auto-dispatch exporter for `plong` `.bacz` archives.
+r"""Tab-separated (TSV) writers and auto-dispatch exporter for plong `.bacz` archives.
 
-Each `plong` result container has a matching `baclib.io.tsv.TsvWriter` subclass backed by
-`baclib`'s parallel Rust tabular formatter:
+Each plong result container has a matching [`TsvWriter`][baclib.io.tsv.TsvWriter] subclass backed
+by baclib's parallel [Rust](https://www.rust-lang.org/) tabular formatter:
 
-- [`PlasmidsTsvWriter`][plong.tsv.PlasmidsTsvWriter]: Stage-1 `Genomes` (`plasmids` or `orfs` table).
+- [`AssembliesTsvWriter`][plong.tsv.AssembliesTsvWriter]: Stage-0
+  [`Assemblies`][baclib.seq.assembly.Assemblies] (`plasmids`, `unitigs`, or `links` table).
+- [`PlasmidsTsvWriter`][plong.tsv.PlasmidsTsvWriter]: Stage-1 [`Genomes`][baclib.seq.genome.Genomes]
+  (`plasmids` or `orfs` table).
 - [`PanPlasmidsTsvWriter`][plong.tsv.PanPlasmidsTsvWriter]: Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids]
   (`plasmids` or `proteins` table).
 - [`ComparisonsTsvWriter`][plong.tsv.ComparisonsTsvWriter]: Stage-3
@@ -14,10 +17,10 @@ Each `plong` result container has a matching `baclib.io.tsv.TsvWriter` subclass 
   query-vs-database hits.
 - [`PlongTsv`][plong.tsv.PlongTsv]: auto-detects the archive type, streams Row Groups out of core
   for row-aligned tables, loads shared-catalog tables (`proteins`, `assignments`, `edges`) once so
-  multi-Row-Group archives never repeat rows, and transparently writes plain, `.gz`, `.bz2`, `.xz`,
-  `.zst`, or `stdout` (`"-"`).
+  multi-Row-Group archives never repeat rows, and transparently writes plain, compressed, or stdout
+  (`-`) output.
 
-All writers format booleans as lowercase `true`/`false`, missing or `NaN` values as `NA`
+All writers format booleans as lowercase `true`/`false`, missing or NaN values as `NA`
 (configurable via `na_rep`), floats with fixed decimal precision (`float_precision`), and `IntFlag`
 bitmasks as pipe-separated flag names (`NONE` when zero).
 
@@ -48,10 +51,10 @@ from pathlib import Path
 from typing import IO, Any, ClassVar, Literal, Never, cast, final
 
 import numpy as np
-from baclib.io.base import PeekableReader
 from baclib.io.tsv import TsvWriter
+from baclib.seq.assembly import Assemblies, Assembly, ContigEdge, ContigNode
 from baclib.seq.genome import GeneNode, Genome, Genomes
-from baclib.struct import Batch
+from baclib.struct import Batch, View
 from baclib.types import Types
 
 from plong.cluster import CommunityFlags, PlasmidCluster, PlasmidClusterFlags, PlasmidClusters
@@ -61,29 +64,11 @@ from plong.io import Archive
 from plong.search import SearchHit, SearchHitFlags, SearchHits
 
 
-class PlasmidsTsvWriter(TsvWriter[Genome, Genomes]):
-    r"""TSV writer for Stage-1 `Genomes` (`Plasmids`) archives supporting `plasmids` and `orfs` tables.
+class _MultiTableTsvWriter[T: View[Any], B: Batch[Any]](TsvWriter[T, B]):
+    r"""Shared multi-table `TsvWriter` base validating `table` against `TABLES`."""
 
-    Attributes:
-        TABLES: Mapping from supported table names (`"plasmids"`, `"orfs"`) to default column tuples.
-
-    Args:
-        handle: Open writable binary stream receiving serialized TSV bytes.
-        table: Table view (`"plasmids"` for one row per plasmid or `"orfs"` for one row per ORF).
-        columns: Optional ordered subset of column names to emit.
-        header: Whether to write the column header line once before data rows.
-        sep: Column delimiter bytes or UTF-8 string (defaults to `b"\t"`).
-        na_rep: Placeholder token for missing or non-finite values (defaults to `b"NA"`).
-        float_precision: Number of decimal places for floating-point values (`0..15`).
-
-    Raises:
-        ValueError: If `table` is not `"plasmids"` or `"orfs"`, or if `columns` names an unknown column.
-    """
-
-    TABLES: ClassVar[dict[str, tuple[str, ...]]] = {
-        "plasmids": ("plasmid", "length_bp", "gene_count", "is_circular"),
-        "orfs": ("plasmid", "orf_id", "contig_index", "start", "end", "strand", "length_bp", "is_partial"),
-    }
+    TABLES: ClassVar[dict[str, tuple[str, ...]]] = {}
+    DEFAULT_TABLE: ClassVar[str] = ""
 
     __slots__ = ("_table",)
 
@@ -91,17 +76,18 @@ class PlasmidsTsvWriter(TsvWriter[Genome, Genomes]):
         self,
         handle: IO[bytes] | BufferedIOBase | RawIOBase,
         *,
-        table: Literal["plasmids", "orfs"] = "plasmids",
+        table: str | None = None,
         columns: Sequence[str] | None = None,
         header: bool = True,
         sep: bytes | str = b"\t",
         na_rep: bytes | str = b"NA",
         float_precision: int = 6,
     ) -> None:
-        if table not in self.TABLES:
+        eff_table = self.DEFAULT_TABLE if table is None else table
+        if eff_table not in self.TABLES:
             valid = ", ".join(self.TABLES)
-            raise ValueError(f"Unsupported table {table!r} for {type(self).__name__}; choose from {valid}.")
-        self._table: str = table
+            raise ValueError(f"Unsupported table {eff_table!r} for {type(self).__name__}; choose from {valid}.")
+        self._table: str = eff_table
         super().__init__(
             handle,
             columns=columns,
@@ -113,11 +99,21 @@ class PlasmidsTsvWriter(TsvWriter[Genome, Genomes]):
 
     @property
     def table(self) -> str:
-        r"""Active table view (`"plasmids"` or `"orfs"`)."""
+        r"""Active table view name."""
         return self._table
 
     def _default_columns(self, batch: Any = None) -> tuple[str, ...]:
         return self.TABLES[self._table]
+
+
+class PlasmidsTsvWriter(_MultiTableTsvWriter[Genome, Genomes]):
+    r"""TSV writer for Stage-1 [`Genomes`][baclib.seq.genome.Genomes] archives supporting `plasmids` and `orfs` tables."""
+
+    DEFAULT_TABLE: ClassVar[str] = "plasmids"
+    TABLES: ClassVar[dict[str, tuple[str, ...]]] = {
+        "plasmids": ("plasmid", "length_bp", "gene_count", "is_circular"),
+        "orfs": ("plasmid", "orf_id", "contig_index", "start", "end", "strand", "length_bp", "is_partial"),
+    }
 
     def _extract_columns(self, batch: Genomes[Any], names: tuple[str, ...]) -> Mapping[str, Any]:
         if self._table == "orfs":
@@ -189,25 +185,10 @@ class PlasmidsTsvWriter(TsvWriter[Genome, Genomes]):
         return out
 
 
-class PanPlasmidsTsvWriter(TsvWriter[PanPlasmid, PanPlasmids]):
-    r"""TSV writer for Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] archives (`plasmids` and `proteins` tables).
+class PanPlasmidsTsvWriter(_MultiTableTsvWriter[PanPlasmid, PanPlasmids]):
+    r"""TSV writer for Stage-2 [`PanPlasmids`][plong.compact.PanPlasmids] archives (`plasmids` and `proteins` tables)."""
 
-    Attributes:
-        TABLES: Mapping from supported table names (`"plasmids"`, `"proteins"`) to default column tuples.
-
-    Args:
-        handle: Open writable binary stream receiving serialized TSV bytes.
-        table: Table view (`"plasmids"` for per-plasmid summaries or `"proteins"` for the unique protein catalog).
-        columns: Optional ordered subset of column names to emit.
-        header: Whether to write the column header line once before data rows.
-        sep: Column delimiter bytes or UTF-8 string (defaults to `b"\t"`).
-        na_rep: Placeholder token for missing or non-finite values (defaults to `b"NA"`).
-        float_precision: Number of decimal places for floating-point values (`0..15`).
-
-    Raises:
-        ValueError: If `table` is not `"plasmids"` or `"proteins"`, or if `columns` names an unknown column.
-    """
-
+    DEFAULT_TABLE: ClassVar[str] = "plasmids"
     TABLES: ClassVar[dict[str, tuple[str, ...]]] = {
         "plasmids": ("plasmid", "length_bp", "gene_count", "is_circular", "backbone_mass", "cargo_mass"),
         "proteins": (
@@ -220,40 +201,6 @@ class PanPlasmidsTsvWriter(TsvWriter[PanPlasmid, PanPlasmids]):
             "homolog_count",
         ),
     }
-
-    __slots__ = ("_table",)
-
-    def __init__(
-        self,
-        handle: IO[bytes] | BufferedIOBase | RawIOBase,
-        *,
-        table: Literal["plasmids", "proteins"] = "plasmids",
-        columns: Sequence[str] | None = None,
-        header: bool = True,
-        sep: bytes | str = b"\t",
-        na_rep: bytes | str = b"NA",
-        float_precision: int = 6,
-    ) -> None:
-        if table not in self.TABLES:
-            valid = ", ".join(self.TABLES)
-            raise ValueError(f"Unsupported table {table!r} for {type(self).__name__}; choose from {valid}.")
-        self._table: str = table
-        super().__init__(
-            handle,
-            columns=columns,
-            header=header,
-            sep=sep,
-            na_rep=na_rep,
-            float_precision=float_precision,
-        )
-
-    @property
-    def table(self) -> str:
-        r"""Active table view (`"plasmids"` or `"proteins"`)."""
-        return self._table
-
-    def _default_columns(self, batch: Any = None) -> tuple[str, ...]:
-        return self.TABLES[self._table]
 
     def _extract_columns(self, batch: PanPlasmids[Any], names: tuple[str, ...]) -> Mapping[str, Any]:
         if self._table == "proteins":
@@ -332,7 +279,7 @@ class ComparisonsTsvWriter(TsvWriter[PlasmidComparison, PlasmidComparisons]):
     r"""TSV writer for Stage-3 [`PlasmidComparisons`][plong.compare.PlasmidComparisons] pairwise metrics.
 
     Attributes:
-        COLUMNS: Default 23-column schema covering query/target metadata, structural similarity,
+        COLUMNS: Default schema covering query/target metadata, structural similarity,
             rearrangements, coding divergence, and pipe-joined `PlasmidComparisonFlags`.
     """
 
@@ -420,25 +367,10 @@ class ComparisonsTsvWriter(TsvWriter[PlasmidComparison, PlasmidComparisons]):
         return out
 
 
-class ClustersTsvWriter(TsvWriter[PlasmidCluster, PlasmidClusters]):
-    r"""TSV writer for Stage-4 [`PlasmidClusters`][plong.cluster.PlasmidClusters] (`assignments`, `communities`, `edges`).
+class ClustersTsvWriter(_MultiTableTsvWriter[PlasmidCluster, PlasmidClusters]):
+    r"""TSV writer for Stage-4 [`PlasmidClusters`][plong.cluster.PlasmidClusters] (`assignments`, `communities`, `edges`)."""
 
-    Attributes:
-        TABLES: Mapping from `"assignments"`, `"communities"`, and `"edges"` to their default column tuples.
-
-    Args:
-        handle: Open writable binary stream receiving serialized TSV bytes.
-        table: Table view (`"assignments"`, `"communities"`, or `"edges"`).
-        columns: Optional ordered subset of column names to emit.
-        header: Whether to write the column header line once before data rows.
-        sep: Column delimiter bytes or UTF-8 string (defaults to `b"\t"`).
-        na_rep: Placeholder token for missing or non-finite values (defaults to `b"NA"`).
-        float_precision: Number of decimal places for floating-point values (`0..15`).
-
-    Raises:
-        ValueError: If `table` is unsupported or `columns` names an unknown column.
-    """
-
+    DEFAULT_TABLE: ClassVar[str] = "assignments"
     TABLES: ClassVar[dict[str, tuple[str, ...]]] = {
         "assignments": (
             "plasmid",
@@ -480,7 +412,7 @@ class ClustersTsvWriter(TsvWriter[PlasmidCluster, PlasmidClusters]):
         ),
     }
 
-    __slots__ = ("_table", "_community_offset")
+    __slots__ = ("_community_offset",)
 
     def __init__(
         self,
@@ -493,27 +425,16 @@ class ClustersTsvWriter(TsvWriter[PlasmidCluster, PlasmidClusters]):
         na_rep: bytes | str = b"NA",
         float_precision: int = 6,
     ) -> None:
-        if table not in self.TABLES:
-            valid = ", ".join(self.TABLES)
-            raise ValueError(f"Unsupported table {table!r} for {type(self).__name__}; choose from {valid}.")
-        self._table: str = table
         self._community_offset: int = 0
         super().__init__(
             handle,
+            table=table,
             columns=columns,
             header=header,
             sep=sep,
             na_rep=na_rep,
             float_precision=float_precision,
         )
-
-    @property
-    def table(self) -> str:
-        r"""Active table view (`"assignments"`, `"communities"`, or `"edges"`)."""
-        return self._table
-
-    def _default_columns(self, batch: Any = None) -> tuple[str, ...]:
-        return self.TABLES[self._table]
 
     def _extract_columns(self, batch: PlasmidClusters, names: tuple[str, ...]) -> Mapping[str, Any]:
         match self._table:
@@ -649,7 +570,7 @@ class SearchHitsTsvWriter(TsvWriter[SearchHit, SearchHits]):
     r"""TSV writer for [`SearchHits`][plong.search.SearchHits] query-vs-database results.
 
     Attributes:
-        COLUMNS: Default 27-column schema covering query/target metadata, directional coverages,
+        COLUMNS: Default schema covering query/target metadata, directional coverages,
             structural similarity, coding divergence, and pipe-joined `SearchHitFlags`.
     """
 
@@ -749,9 +670,184 @@ class SearchHitsTsvWriter(TsvWriter[SearchHit, SearchHits]):
         return out
 
 
+class AssembliesTsvWriter(_MultiTableTsvWriter[Assembly, Assemblies]):
+    r"""TSV writer for Stage-0 [`Assemblies`][baclib.seq.assembly.Assemblies] archives (`plasmids`, `unitigs`, and `links` tables)."""
+
+    DEFAULT_TABLE: ClassVar[str] = "plasmids"
+    TABLES: ClassVar[dict[str, tuple[str, ...]]] = {
+        "plasmids": (
+            "plasmid",
+            "sample",
+            "n_unitigs",
+            "n_links",
+            "n_walks",
+            "total_bp",
+            "mean_depth",
+            "gc",
+            "is_circular",
+        ),
+        "unitigs": (
+            "plasmid",
+            "unitig",
+            "length_bp",
+            "depth",
+            "kmer_count",
+            "gc",
+            "is_circular",
+            "is_tip",
+            "is_branch",
+        ),
+        "links": ("plasmid", "source_unitig", "source_strand", "target_unitig", "target_strand", "cigar"),
+    }
+
+    @staticmethod
+    def _plasmid_names(batch: Assemblies) -> list[bytes]:
+        n = len(batch)
+        if len(batch.names) == n and n > 0:
+            return [bytes(nm) if bytes(nm) else f"asm_{i}".encode("ascii") for i, nm in enumerate(batch.names.tolist())]
+        return [f"asm_{i}".encode("ascii") for i in range(n)]
+
+    def _extract_columns(self, batch: Assemblies, names: tuple[str, ...]) -> Mapping[str, Any]:
+        if self._table == "unitigs":
+            return self._extract_unitigs(batch, names)
+        if self._table == "links":
+            return self._extract_links(batch, names)
+        return self._extract_plasmids(batch, names)
+
+    @classmethod
+    def _extract_plasmids(cls, batch: Assemblies, names: tuple[str, ...]) -> dict[str, Any]:
+        n = len(batch)
+        pl_names = cls._plasmid_names(batch)
+        n0 = int(batch.node_offsets[0]) if n > 0 else 0
+        n1 = int(batch.node_offsets[-1]) if n > 0 else 0
+        u_lens = batch.contig_lengths[n0:n1] if n1 > n0 else Types.EMPTY_I32
+        u_depths = batch.depths[n0:n1] if n1 > n0 else Types.EMPTY_F32
+        u_gc = batch.gc_contents if n1 > n0 else Types.EMPTY_F32
+        circ_u = batch.is_circular_nodes if n1 > n0 else Types.EMPTY_BOOL
+        tip_u = (
+            ContigNode.IS_TIP.extract_array(batch.active_node_types) != np.uint32(0) if n1 > n0 else Types.EMPTY_BOOL
+        )
+        sample_b = bytes(batch.color_sets.names[0]) if len(batch.color_sets.names) > 0 else b""
+        n_links = (
+            (batch.edge_indptr[batch.node_offsets[1:]] - batch.edge_indptr[batch.node_offsets[:-1]]).astype(np.int32)
+            if n > 0
+            else Types.EMPTY_I32
+        )
+        n_walks = (
+            (batch.path_offsets[1:] - batch.path_offsets[:-1]).astype(np.int32)
+            if (n > 0 and len(batch.path_offsets) == n + 1)
+            else np.zeros(n, dtype=np.int32)
+        )
+        total_bp = np.zeros(n, dtype=np.int64)
+        mean_depth = np.zeros(n, dtype=np.float32)
+        gc_out = np.zeros(n, dtype=np.float32)
+        is_circ = np.zeros(n, dtype=np.bool_)
+        for i in range(n):
+            s, e = int(batch.node_offsets[i]) - n0, int(batch.node_offsets[i + 1]) - n0
+            if e <= s:
+                continue
+            ls = u_lens[s:e].astype(np.float64)
+            tot = float(np.sum(ls))
+            total_bp[i] = int(tot)
+            if tot > 0.0:
+                mean_depth[i] = np.float32(np.sum(u_depths[s:e].astype(np.float64) * ls) / tot)
+                gc_out[i] = np.float32(np.sum(u_gc[s:e].astype(np.float64) * ls) / tot)
+            cnt = e - s
+            is_circ[i] = bool(circ_u[s]) if cnt == 1 else (not bool(np.any(tip_u[s:e])) and int(n_links[i]) >= cnt)
+        out: dict[str, Any] = {}
+        for name in names:
+            match name:
+                case "plasmid":
+                    out[name] = pl_names
+                case "sample":
+                    out[name] = [sample_b] * n
+                case "n_unitigs":
+                    out[name] = batch.node_lengths
+                case "n_links":
+                    out[name] = n_links
+                case "n_walks":
+                    out[name] = n_walks
+                case "total_bp":
+                    out[name] = total_bp
+                case "mean_depth":
+                    out[name] = mean_depth
+                case "gc":
+                    out[name] = gc_out
+                case "is_circular":
+                    out[name] = is_circ
+        return out
+
+    @classmethod
+    def _extract_unitigs(cls, batch: Assemblies, names: tuple[str, ...]) -> dict[str, Any]:
+        n = len(batch)
+        n0 = int(batch.node_offsets[0]) if n > 0 else 0
+        n1 = int(batch.node_offsets[-1]) if n > 0 else 0
+        pl_names = np.array(cls._plasmid_names(batch), dtype="S") if n > 0 else Types.EMPTY_BYTES
+        nt = batch.active_node_types if n1 > n0 else Types.EMPTY_U32
+        out: dict[str, Any] = {}
+        for name in names:
+            match name:
+                case "plasmid":
+                    out[name] = np.repeat(pl_names, batch.node_lengths.astype(np.intp)) if n > 0 else Types.EMPTY_BYTES
+                case "unitig":
+                    out[name] = batch.active_contigs.ids if n1 > n0 else Types.EMPTY_BYTES
+                case "length_bp":
+                    out[name] = batch.contig_lengths[n0:n1] if n1 > n0 else Types.EMPTY_I32
+                case "depth":
+                    out[name] = batch.depths[n0:n1] if n1 > n0 else Types.EMPTY_F32
+                case "kmer_count":
+                    out[name] = batch.kmer_counts[n0:n1] if n1 > n0 else Types.EMPTY_U32
+                case "gc":
+                    out[name] = batch.gc_contents if n1 > n0 else Types.EMPTY_F32
+                case "is_circular":
+                    out[name] = batch.is_circular_nodes if n1 > n0 else Types.EMPTY_BOOL
+                case "is_tip":
+                    out[name] = ContigNode.IS_TIP.extract_array(nt) != np.uint32(0)
+                case "is_branch":
+                    out[name] = ContigNode.IS_BRANCH.extract_array(nt) != np.uint32(0)
+        return out
+
+    @classmethod
+    def _extract_links(cls, batch: Assemblies, names: tuple[str, ...]) -> dict[str, Any]:
+        n = len(batch)
+        n0 = int(batch.node_offsets[0]) if n > 0 else 0
+        n1 = int(batch.node_offsets[-1]) if n > 0 else 0
+        e0 = int(batch.edge_indptr[n0]) if n > 0 else 0
+        e1 = int(batch.edge_indptr[n1]) if n > 0 else 0
+        total_v = n1 - n0
+        n_e = e1 - e0
+        if n_e <= 0 or total_v <= 0:
+            return {name: Types.EMPTY_BYTES for name in names}
+        pl_names = np.array(cls._plasmid_names(batch), dtype="S")
+        e_counts = (batch.edge_indptr[batch.node_offsets[1:]] - batch.edge_indptr[batch.node_offsets[:-1]]).astype(
+            np.intp
+        )
+        ip = batch.edge_indptr[n0 : n1 + 1] - np.uint32(e0)
+        src_l = np.repeat(np.arange(total_v, dtype=np.int32), np.diff(ip).astype(np.intp))
+        tgt_l = (batch.edge_targets[e0:e1] - np.uint32(n0)).astype(np.int32, copy=False)
+        u_ids = batch.active_contigs.ids
+        et = batch.edge_types[e0:e1]
+        out: dict[str, Any] = {}
+        for name in names:
+            match name:
+                case "plasmid":
+                    out[name] = np.repeat(pl_names, e_counts)
+                case "source_unitig":
+                    out[name] = u_ids[src_l]
+                case "source_strand":
+                    out[name] = np.where(ContigEdge.SRC_REV.extract_array(et) != np.uint64(0), b"-", b"+")
+                case "target_unitig":
+                    out[name] = u_ids[tgt_l]
+                case "target_strand":
+                    out[name] = np.where(ContigEdge.TGT_REV.extract_array(et) != np.uint64(0), b"-", b"+")
+                case "cigar":
+                    out[name] = batch.edge_cigars[e0:e1].to_bytes_list()
+        return out
+
+
 @final
 class PlongTsv:
-    r"""Auto-dispatching TSV exporter for any `plong` `.bacz` archive or in-memory `Batch`."""
+    r"""Auto-dispatching TSV exporter for any plong `.bacz` archive or in-memory `Batch`."""
 
     _SHARED_TABLES: ClassVar[tuple[tuple[type[Any], frozenset[str]], ...]] = (
         (PanPlasmids, frozenset({"proteins"})),
@@ -764,17 +860,7 @@ class PlongTsv:
 
     @staticmethod
     def parse_columns(columns: Sequence[str] | None) -> tuple[str, ...] | None:
-        r"""Split repeatable or comma-separated column names into a validated tuple.
-
-        Args:
-            columns: Optional sequence of column names or comma-delimited column lists.
-
-        Returns:
-            Ordered tuple of trimmed column names, or `None` when `columns` is `None`.
-
-        Raises:
-            ValueError: If an empty column name is encountered.
-        """
+        r"""Split repeatable or comma-separated column names into a validated tuple."""
         if columns is None:
             return None
         parsed: list[str] = []
@@ -790,17 +876,9 @@ class PlongTsv:
 
     @staticmethod
     def writer_for(batch_cls: type[Any]) -> tuple[type[TsvWriter[Any, Any]], tuple[str, ...], str]:
-        r"""Resolve `(writer_cls, valid_tables, default_table)` for a `plong` or `baclib` `Batch` subclass.
-
-        Args:
-            batch_cls: Concrete `Batch` class stored in a `.bacz` archive or passed in memory.
-
-        Returns:
-            Tuple `(writer_cls, valid_tables, default_table)`.
-
-        Raises:
-            TypeError: If `batch_cls` is not a `Batch` subclass.
-        """
+        r"""Resolve `(writer_cls, valid_tables, default_table)` for a plong or baclib `Batch` subclass."""
+        if issubclass(batch_cls, Assemblies):
+            return AssembliesTsvWriter, ("plasmids", "unitigs", "links"), "plasmids"
         if issubclass(batch_cls, PanPlasmids):
             return PanPlasmidsTsvWriter, ("plasmids", "proteins"), "plasmids"
         if issubclass(batch_cls, Genomes):
@@ -898,28 +976,11 @@ class PlongTsv:
         float_precision: int = 6,
         compression: str | None = None,
     ) -> dict[str, Any]:
-        r"""Export a `.bacz` archive (`Path`, `stdin`, or buffer) or `Batch` to TSV or `stdout` (`"-"`).
+        r"""Export a `.bacz` archive (`Path`, stdin, or buffer) or `Batch` to TSV or stdout (`-`).
 
-        Row-aligned tables stream Row Groups out-of-core through `BaseWriter.from_store`, while shared-catalog
-        tables (`proteins`, `assignments`, `edges`) load the archive once so multi-Row-Group stores never repeat
-        shared rows.
-
-        Args:
-            source: Path to a `.bacz` archive, `"-"` for `stdin`, a `.bacz` byte buffer, or a loaded `Batch`.
-            dest: Destination file path, `"-"` for `stdout`, or open writable binary stream. Compression is
-                inferred automatically from `.gz`, `.bz2`, `.xz`, or `.zst` suffixes unless `compression` is set.
-            table: Optional table view name for multi-table archives (`plasmids`, `orfs`, `proteins`,
-                `assignments`, `communities`, `edges`).
-            columns: Optional subset or reordering of column names (repeatable or comma-separated).
-            header: Whether to emit the column header line.
-            sep: Column delimiter bytes or UTF-8 string (defaults to `b"\t"`).
-            na_rep: Placeholder token for missing or non-finite values (defaults to `b"NA"`).
-            float_precision: Number of decimal places for floating-point values (`0..15`).
-            compression: Optional explicit compression codec (`"gz"`, `"bz2"`, `"xz"`, `"zst"`).
-
-        Returns:
-            Summary dictionary with `input`, `batch_type`, `table`, `output`, `columns`, `bytes_written`, and
-            `elapsed_s`.
+        Streams Row Groups out of core for row-aligned tables (`plasmids`, `unitigs`, `links`, `orfs`,
+        `comparisons`, `communities`, `hits`), while loading shared-catalog tables (`proteins`,
+        `assignments`, `edges`) once so multi-Row-Group stores never duplicate shared rows.
         """
         t0 = time.perf_counter()
         parsed_cols = cls.parse_columns(columns)
@@ -940,47 +1001,15 @@ class PlongTsv:
                 t0=t0,
             )
 
-        raw_source: str | Path | Buffer
-        raw_comp: bool | None = None
         if Archive.is_stdin(source):
-            sniffed = Archive.sniff_stdin()
-            if isinstance(sniffed, PeekableReader):
-                sniffed.close()
-                raise ValueError("Expected a binary .bacz archive on stdin, got non-BACZ content.")
-            raw_source, raw_comp = sniffed
             input_label = "stdin"
         elif isinstance(source, (bytes, bytearray, memoryview)):
-            raw_source = source
             input_label = "<buffer>"
         else:
-            in_path = Path(cast(str | Path, source))
-            if not in_path.is_file():
-                raise FileNotFoundError(f"Database archive does not exist: {in_path}")
-            raw_source = in_path
-            input_label = str(in_path)
+            input_label = str(Path(cast(str | Path, source)))
 
-        try:
-            store = Archive.open_store(raw_source, compressed=raw_comp)
-        except TypeError:
-            loaded = Archive.load(raw_source, compressed=raw_comp)
-            if not isinstance(loaded, Batch):
-                raise TypeError(f"Unsupported archive object for TSV export: {type(loaded).__name__}.") from None
-            return cls._export_batch(
-                loaded,
-                eff_dest,
-                input_label=input_label,
-                table=table,
-                parsed_cols=parsed_cols,
-                header=header,
-                sep=sep,
-                na_rep=na_rep,
-                float_precision=float_precision,
-                compression=compression,
-                t0=t0,
-            )
-
-        with store:
-            batch_cls = store.batch_type
+        with Archive.open_bacz_reader(source) as rdr:
+            batch_cls = rdr.batch_type
             writer_cls, valid_tables, default_table = cls.writer_for(batch_cls)
             eff_table = default_table if table is None else table
             if eff_table not in valid_tables:
@@ -989,7 +1018,7 @@ class PlongTsv:
 
             if cls._is_shared_table(batch_cls, eff_table):
                 return cls._export_batch(
-                    store.to_batch(),
+                    rdr.load(),
                     eff_dest,
                     input_label=input_label,
                     table=eff_table,
@@ -1014,10 +1043,21 @@ class PlongTsv:
             if isinstance(eff_dest, (str, Path)) and str(eff_dest) != "-":
                 Path(eff_dest).parent.mkdir(parents=True, exist_ok=True)
 
-            n_bytes = writer_cls.from_store(store, eff_dest, compression=compression, **writer_kwargs)
+            n_bytes = 0
+            wrote_any = False
             sample: Batch[Any] | None = None
-            if writer_cls is TsvWriter and parsed_cols is None:
-                sample = store.read_range(0, 1) if store.n_rows > 0 else store.to_batch()
+            need_sample = writer_cls is TsvWriter and parsed_cols is None
+            with writer_cls.from_file(eff_dest, compression=compression, **writer_kwargs) as writer:
+                for chunk in rdr.iter_batches(batch_size=None):
+                    if need_sample and sample is None:
+                        sample = chunk[:1] if len(chunk) > 0 else chunk
+                    wrote_any = True
+                    n_bytes += writer.write(chunk)
+                if not wrote_any:
+                    empty_batch = rdr.load(limit=0)
+                    if need_sample:
+                        sample = empty_batch
+                    n_bytes += writer.write(empty_batch)
             resolved_cols = cls._resolve_columns_for_summary(writer_cls, eff_table, parsed_cols, sample)
 
         return {
