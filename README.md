@@ -1,5 +1,5 @@
 <div align="center">
-  <img alt="plong" src="docs/assets/logo2.svg" width="267" height="150">
+  <img alt="plong" src="docs/assets/logo.svg" width="267" height="150">
   <p><b>PLasmid Order and Neighbourhood Graphs</b></p>
   <p>
     <a href="https://github.com/tomdstanton/plong/actions/workflows/ci.yml"><img

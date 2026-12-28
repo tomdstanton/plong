@@ -40,7 +40,7 @@ Examples:
 
 import sys
 import time
-from collections.abc import Buffer, Callable, Generator, Iterable, Iterator, Sequence
+from collections.abc import Buffer, Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -110,7 +110,7 @@ class StepEvent(Struct):
 
     step: str
     elapsed_s: float
-    metrics: dict[str, int | float | str] = field(default_factory=dict)
+    metrics: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         r"""Convert this timing record into a plain JSON-serializable dictionary.
@@ -144,7 +144,9 @@ class StepEvent(Struct):
         cls,
         step: str,
         t0: float,
-        metrics: dict[str, int | float | str],
+        metrics: Mapping[str, Any],
+        *,
+        wait0: float | None = None,
     ) -> None:
         r"""Emit a [`StepEvent`][plong.io.StepEvent] timed from `t0` to the active listener, if any.
 
@@ -152,10 +154,32 @@ class StepEvent(Struct):
             step: Short name identifying the completed step.
             t0: Start timestamp returned by `time.perf_counter()`.
             metrics: Summary counts recorded for this step.
+            wait0: Optional `Archive.stdin_wait_s()` baseline at `t0` to exclude upstream pipe wait.
         """
         callback = cls._ACTIVE.get()
         if callback is not None:
-            callback(cls(step=step, elapsed_s=time.perf_counter() - t0, metrics=metrics))
+            elapsed = time.perf_counter() - t0 if wait0 is None else Archive.active_elapsed_s(t0, wait0=wait0)
+            callback(cls(step=step, elapsed_s=elapsed, metrics=dict(metrics)))
+
+
+@final
+class _TimedStdinReader(BufferedIOBase):
+    r"""Non-closing `stdin` wrapper recording upstream pipe read-wait seconds in `Archive._STDIN_WAIT_S`."""
+
+    def __init__(self, raw: Any) -> None:
+        self._raw = raw
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int | None = -1) -> bytes:
+        t0 = time.perf_counter()
+        chunk = self._raw.read(-1 if size is None else size)
+        Archive._STDIN_WAIT_S.set(Archive._STDIN_WAIT_S.get() + (time.perf_counter() - t0))
+        return chunk if isinstance(chunk, bytes) else bytes(chunk)
+
+    def read1(self, size: int = -1) -> bytes:
+        return self.read(65_536 if size < 0 else size)
 
 
 @final
@@ -167,10 +191,11 @@ class Archive:
         COMPRESSION_SUFFIXES: Lowercase compression suffixes stripped when checking FASTA names or stems.
     """
 
-    STDIN_SENTINELS: ClassVar[frozenset[str]] = frozenset({"-", "stdin", "/dev/stdin"})
-    STDOUT_SENTINELS: ClassVar[frozenset[str]] = frozenset({"-", "stdout", "/dev/stdout"})
+    STDIN_SENTINELS: ClassVar[frozenset[str]] = BioIO.STDIN_SENTINELS
+    STDOUT_SENTINELS: ClassVar[frozenset[str]] = BioIO.STDOUT_SENTINELS
     FASTA_SUFFIXES: ClassVar[frozenset[str]] = frozenset({".fna", ".fa", ".fasta", ".fas"})
     COMPRESSION_SUFFIXES: ClassVar[frozenset[str]] = frozenset({".gz", ".bz2", ".xz", ".zst", ".zstd"})
+    _STDIN_WAIT_S: ClassVar[ContextVar[float]] = ContextVar("plong_stdin_wait_s", default=0.0)
 
     def __new__(cls, *args: Any, **kwargs: Any) -> Never:
         r"""Reject instantiation of this static helper class.
@@ -183,22 +208,37 @@ class Archive:
     @classmethod
     def is_stdin(cls, value: Any) -> bool:
         r"""Return `True` if `value` matches `STDIN_SENTINELS`."""
-        return isinstance(value, (str, Path)) and str(value) in cls.STDIN_SENTINELS
+        return BioIO.is_stdin(value)
 
     @classmethod
     def is_stdout(cls, value: Any) -> bool:
         r"""Return `True` if `value` matches `STDOUT_SENTINELS`."""
-        return isinstance(value, (str, Path)) and str(value) in cls.STDOUT_SENTINELS
+        return BioIO.is_stdout(value)
 
     @classmethod
-    def _count_stdin_refs(cls, value: Any) -> int:
-        if value is None or isinstance(value, (bytes, bytearray, memoryview)):
+    def _count_stream_refs(cls, value: Any, sentinels: frozenset[str]) -> int:
+        if (
+            value is None
+            or isinstance(value, (bytes, bytearray, memoryview))
+            or hasattr(value, "read")
+            or hasattr(value, "write")
+        ):
             return 0
         if isinstance(value, (str, Path)):
-            return 1 if cls.is_stdin(value) else 0
+            return 1 if str(value) in sentinels else 0
         if isinstance(value, Iterable):
-            return sum(cls._count_stdin_refs(item) for item in value)
+            return sum(cls._count_stream_refs(item, sentinels) for item in value)
         return 0
+
+    @classmethod
+    def has_stdin(cls, *sources: Any) -> bool:
+        r"""Return `True` if any argument (or nested iterable element) references standard input."""
+        return cls._count_stream_refs(sources, cls.STDIN_SENTINELS) > 0
+
+    @classmethod
+    def has_stdout(cls, *targets: Any) -> bool:
+        r"""Return `True` if any argument (or nested iterable element) references standard output."""
+        return cls._count_stream_refs(targets, cls.STDOUT_SENTINELS) > 0
 
     @classmethod
     def validate_single_stdin(cls, *sources: Any) -> None:
@@ -207,43 +247,49 @@ class Archive:
         Raises:
             ValueError: If more than one input references stdin.
         """
-        if sum(cls._count_stdin_refs(src) for src in sources) > 1:
+        if cls._count_stream_refs(sources, cls.STDIN_SENTINELS) > 1:
             raise ValueError("Standard input ('-') can only be read once per command.")
 
     @classmethod
-    def open_stdin(cls) -> PeekableReader:
-        r"""Open `sys.stdin.buffer` as a non-closing magic-decompressed `PeekableReader`.
-
-        Peels compressed stream layers transparently without consuming lookahead bytes or closing
-        process stdin when the returned reader is closed.
-
-        Returns:
-            Decompressed `PeekableReader` positioned at byte 0 of the input stream.
-        """
-        raw_in: Any = getattr(sys.stdin, "buffer", sys.stdin)
-        return BioIO.open_stream(PeekableReader(raw_in, close_raw=False))
+    def reset_stdin_wait(cls) -> None:
+        r"""Reset accumulated `stdin` upstream pipe wait time for the current command."""
+        cls._STDIN_WAIT_S.set(0.0)
 
     @classmethod
-    def open_bacz_reader(cls, source: str | Path | Buffer | PeekableReader) -> BaczReader:
-        r"""Open a forward-streaming `.bacz` v2 [`BaczReader`][baclib.io.bacz.BaczReader].
+    def stdin_wait_s(cls) -> float:
+        r"""Return cumulative upstream `stdin` read-wait seconds recorded in the current context."""
+        return cls._STDIN_WAIT_S.get()
 
-        Supports filesystem paths, `-` (stdin), pre-opened decompressed `PeekableReader` streams,
-        and in-memory PEP 688 byte buffers in $O(\text{row\_group\_size})$ RAM.
+    @classmethod
+    def active_elapsed_s(cls, t0: float, *, wait0: float = 0.0) -> float:
+        r"""Return elapsed seconds since `t0` excluding time blocked reading upstream `stdin`."""
+        waited = max(0.0, cls._STDIN_WAIT_S.get() - wait0)
+        return round(max(0.0, time.perf_counter() - t0 - waited), 6)
 
-        Args:
-            source: Filesystem path, `-` (stdin), decompressed `PeekableReader`, or byte buffer.
+    @classmethod
+    def open_stdin(cls) -> PeekableReader:
+        r"""Open `sys.stdin.buffer` as a non-closing magic-decompressed `PeekableReader` tracking wait time."""
+        raw_in: Any = getattr(sys.stdin, "buffer", sys.stdin)
+        return BioIO.open_stream(PeekableReader(_TimedStdinReader(raw_in), close_raw=False))
 
-        Returns:
-            Open [`BaczReader`][baclib.io.bacz.BaczReader] positioned at the `.bacz` v2 inline header.
+    @classmethod
+    def open_stream(cls, source: Any) -> PeekableReader:
+        r"""Open `source` as a magic-decompressed `PeekableReader`, timing `stdin` and preserving caller streams."""
+        if cls.is_stdin(source):
+            return cls.open_stdin()
+        if not isinstance(source, (str, Path, bytes, bytearray, memoryview, PeekableReader)):
+            return BioIO.open_stream(PeekableReader(source, close_raw=False))
+        return BioIO.open_stream(source)
 
-        Raises:
-            FileNotFoundError: If a path does not exist on disk.
-            ValueError: If `source` does not begin with valid `.bacz` v2 header magic.
-        """
+    @classmethod
+    def open_bacz_reader(
+        cls, source: str | Path | Buffer | IO[bytes] | BufferedIOBase | RawIOBase | PeekableReader
+    ) -> BaczReader:
+        r"""Open a forward-streaming `.bacz` v2 [`BaczReader`][baclib.io.bacz.BaczReader] from path, stdin, stream, or buffer."""
         if isinstance(source, PeekableReader):
             if not BaczReader.sniff(source.peek(8)):
                 source.close()
-                raise ValueError("Expected a binary .bacz archive on stdin, got non-BACZ content.")
+                raise ValueError("Expected a binary .bacz archive stream, got non-BACZ content.")
             return BaczReader(source)
         if cls.is_stdin(source):
             return cls.open_bacz_reader(cls.open_stdin())
@@ -254,10 +300,16 @@ class Archive:
                 rdr.close()
                 raise ValueError("Expected a binary .bacz archive, got non-BACZ content.")
             return rdr
-        in_path = Path(cast(str | Path, source))
-        if not in_path.is_file():
-            raise FileNotFoundError(f"Database archive does not exist: {in_path}")
-        return BaczReader.from_file(in_path)
+        if isinstance(source, (str, Path)):
+            in_path = Path(source)
+            if not in_path.is_file():
+                raise FileNotFoundError(f"Database archive does not exist: {in_path}")
+            return BaczReader.from_file(in_path)
+        stream = cls.open_stream(source)
+        if not BaczReader.sniff(stream.peek(8)):
+            stream.close()
+            raise ValueError("Expected a binary .bacz archive stream, got non-BACZ content.")
+        return BaczReader(stream)
 
     @classmethod
     def is_fasta_path(cls, path: Path) -> bool:
@@ -422,9 +474,8 @@ class Archive:
         Raises:
             ValueError: If the non-empty stream does not begin with valid FASTA content.
         """
-        src: str | Path = "-" if cls.is_stdin(path) else path
-        with BioIO.open_stream(src) as stream:
-            return cls.read_fasta_stream(stream, label=str(path))
+        with cls.open_stream(path) as stream:
+            return cls.read_fasta_stream(stream, label="stdin" if cls.is_stdin(path) else str(path))
 
     @classmethod
     def read_fasta(cls, inputs: str | Path | Sequence[str | Path]) -> Seqs[Any]:
@@ -512,20 +563,12 @@ class Archive:
         if batch_size < 1:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}.")
         for path in cls.resolve_paths(inputs):
-            if cls.is_stdin(path) and stdin_stream is not None:
-                with stdin_stream as stream:
-                    peek = stream.peek(2048).lstrip(b" \t\r\n")
-                    if peek and not FastaReader.sniff(peek):
-                        raise ValueError("Expected nucleotide FASTA input, got non-FASTA content in stdin.")
-                    yield from FastaReader(stream, truncate_id=False, uppercase=True).iter_batches(
-                        batch_size=batch_size
-                    )
-                continue
-            src: str | Path = "-" if cls.is_stdin(path) else path
-            with BioIO.open_stream(src) as stream:
+            target_stream = stdin_stream if (cls.is_stdin(path) and stdin_stream is not None) else cls.open_stream(path)
+            label = "stdin" if cls.is_stdin(path) else str(path)
+            with target_stream as stream:
                 peek = stream.peek(2048).lstrip(b" \t\r\n")
                 if peek and not FastaReader.sniff(peek):
-                    raise ValueError(f"Expected nucleotide FASTA input, got non-FASTA content in {path}.")
+                    raise ValueError(f"Expected nucleotide FASTA input, got non-FASTA content in {label}.")
                 yield from FastaReader(stream, truncate_id=False, uppercase=True).iter_batches(batch_size=batch_size)
 
     @classmethod
@@ -547,29 +590,30 @@ class Archive:
             return BaczReader.sniff(stream.peek(8))
 
     @classmethod
-    def load(cls, path: str | Path | Buffer | PeekableReader) -> Any:
+    def load(cls, path: str | Path | Buffer | IO[bytes] | BufferedIOBase | RawIOBase | PeekableReader) -> Any:
         r"""Load any baclib or plong `.bacz` archive from disk, stdin, stream, or buffer.
 
-        Streams `.bacz` v2 Row Groups from stdin or `PeekableReader` via
+        Streams `.bacz` v2 Row Groups from stdin, open binary streams, or `PeekableReader` via
         [`BaczReader`][baclib.io.bacz.BaczReader], uses [`BatchStore`][baclib.io.store.BatchStore]
         for disk and buffer archives, and falls back to `Struct` decoding when the archive stores a
         single non-batch `Struct`.
 
         Args:
-            path: Filesystem path, `-` (stdin), decompressed `PeekableReader`, or byte buffer.
+            path: Filesystem path, `-` (stdin), open binary stream, decompressed `PeekableReader`,
+                or byte buffer.
 
         Returns:
             Deserialized batch or `Struct`.
 
         Raises:
             FileNotFoundError: If a path does not exist on disk.
-            ValueError: If stdin does not contain a valid `.bacz` archive.
+            ValueError: If stdin or stream does not contain a valid `.bacz` archive.
         """
         if isinstance(path, PeekableReader):
             with path:
                 head = path.peek(9)
                 if not BaczReader.sniff(head):
-                    raise ValueError("Expected a binary .bacz archive on stdin, got non-BACZ content.")
+                    raise ValueError("Expected a binary .bacz archive stream, got non-BACZ content.")
                 if len(head) >= 9 and head[8] == BaczCodec.TAG_STRUCT_BODY:
                     return BaczCodec.decode_bytes(path.read(), Struct, compressed=False)
                 with BaczReader(path) as rdr:
@@ -582,7 +626,9 @@ class Archive:
                     return store.to_batch()
             except TypeError:
                 return BaczCodec.decode_bytes(path, Struct)
-        in_path = Path(cast(str | Path, path))
+        if not isinstance(path, (str, Path)):
+            return cls.load(cls.open_stream(path))
+        in_path = Path(path)
         if not in_path.is_file():
             raise FileNotFoundError(f"Database archive does not exist: {in_path}")
         try:
@@ -612,7 +658,7 @@ class Archive:
         """
         if cls.is_stdout(path) or hasattr(path, "write"):
             stream: Any = getattr(sys.stdout, "buffer", sys.stdout) if cls.is_stdout(path) else path
-            payload = batch.to_bytes(compress=True)
+            payload = batch.to_bytes(compress=True, frame_size=BaczWriter.PIPE_FRAME_SIZE)
             stream.write(payload)
             if hasattr(stream, "flush"):
                 stream.flush()
@@ -787,37 +833,44 @@ class ReadIngestor:
 
     @classmethod
     def stamp_long_reads(cls, reads: Reads, *, force: bool = False) -> Reads:
-        r"""Stamp `ReadInfo.IS_LONG` and inferred `ReadChemistry` (when `UNKNOWN`) across `reads`."""
+        r"""Stamp `ReadInfo.IS_LONG` and infer `UNKNOWN` `ReadInfo.CHEMISTRY` across `reads`."""
         if len(reads) == 0:
             return reads
-        is_long_chunk = (
-            force
-            or bool(reads.is_long_mask.all())
-            or (reads.n_pairs == 0 and bool(np.any(reads.lengths >= cls.AUTO_LONG_MIN_BP)))
-        )
         infos = reads.infos
+        long_bit = np.uint32(ReadInfo.IS_LONG.pack(1))
+        should_long = force or (
+            not bool(reads.is_long_mask.any())
+            and reads.n_pairs == 0
+            and bool(np.any(reads.lengths >= cls.AUTO_LONG_MIN_BP))
+        )
         changed = False
-        if is_long_chunk and not bool(reads.is_long_mask.all()):
-            infos = infos | np.uint32(ReadInfo.IS_LONG.pack(1))
+        if should_long and not bool(reads.is_long_mask.all()):
+            infos = infos | long_bit
             changed = True
-        unk = ReadInfo.CHEMISTRY.extract_array(infos) == np.uint32(ReadChemistry.UNKNOWN)
-        if bool(np.any(unk)):
-            if is_long_chunk:
-                sub = reads[: min(len(reads), 2_000)]
-                if len(sub.quals) > 0:
+        unk_mask = ReadInfo.CHEMISTRY.extract_array(infos) == np.uint32(ReadChemistry.UNKNOWN)
+        if bool(np.any(unk_mask)):
+            is_long_arr = (infos & long_bit) != np.uint32(0)
+            unk_long = unk_mask & is_long_arr
+            long_chem = ReadChemistry.ONT
+            if bool(np.any(unk_long)):
+                sub = reads[unk_long][:2_000]
+                if len(sub.quals) > 0 and not bool(np.all(sub.quals == sub.quals[0])):
                     med_err = float(np.median(sub.expected_errors / np.maximum(sub.lengths.astype(np.float32), 1.0)))
-                    chem = (
+                    long_chem = (
                         ReadChemistry.PACBIO_HIFI
                         if med_err <= 0.002
                         else (ReadChemistry.ONT_DUPLEX if med_err <= 0.006 else ReadChemistry.ONT)
                     )
-                else:
-                    chem = ReadChemistry.ONT
-            else:
-                chem = ReadChemistry.ILLUMINA
             clear_c = np.uint32(~ReadInfo.CHEMISTRY.mask & 0xFFFFFFFF)
-            stamped_c = (infos & clear_c) | np.uint32(ReadInfo.CHEMISTRY.pack(int(chem)))
-            infos = stamped_c if bool(np.all(unk)) else np.where(unk, stamped_c, infos).astype(np.uint32, copy=False)
+            chem_bits = np.where(
+                is_long_arr,
+                np.uint32(ReadInfo.CHEMISTRY.pack(int(long_chem))),
+                np.uint32(ReadInfo.CHEMISTRY.pack(int(ReadChemistry.ILLUMINA))),
+            )
+            stamped = (infos & clear_c) | chem_bits
+            infos = (
+                stamped if bool(np.all(unk_mask)) else np.where(unk_mask, stamped, infos).astype(np.uint32, copy=False)
+            )
             changed = True
         return reads.replace(infos=infos) if changed else reads
 
@@ -924,7 +977,7 @@ class ReadIngestor:
         trim: bool = True,
     ) -> tuple[Assemblies | None, Reads | None]:
         r"""Peek once on `source` (safe for non-seekable stdin): return `(assemblies, None)` or `(None, reads)`."""
-        stream = Archive.open_stdin() if Archive.is_stdin(source) else BioIO.open_stream(source)
+        stream = Archive.open_stream(source)
         with stream:
             peek = stream.peek(8192)
             fallback = (
@@ -964,8 +1017,10 @@ class ReadIngestor:
         base_graph: Assemblies | None = None
         parts: list[Reads] = []
         if len(items) == 2:
+            s1 = Archive.open_stdin() if Archive.is_stdin(items[0]) else items[0]
+            s2 = Archive.open_stdin() if Archive.is_stdin(items[1]) else items[1]
             kept_bp = 0
-            for chunk in BioIO.iter_batches(items[0], Reads, r2=items[1], batch_size=self.batch_size):
+            for chunk in BioIO.iter_batches(s1, Reads, r2=s2, batch_size=self.batch_size):
                 clean = self._prepare_chunk(chunk, force_long=False, trim=True)
                 kept_bp, done = self._append_capped(parts, clean, kept_bp, self.max_short_bp)
                 if done:

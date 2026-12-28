@@ -999,7 +999,7 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
             "homology",
             t0,
             {
-                "u_total": u_total,
+                "n_proteins": u_total,
                 "n_candidates": n_cand,
                 "n_fastpath": n_fast,
                 "n_aligned": n_dp,

@@ -16,8 +16,9 @@ Exposes eleven subcommands on [`App.CLI`][plong.cli.App]:
 """
 
 import importlib
-import sys
+import numbers
 import time
+import types
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -29,11 +30,12 @@ from baclib.seq.assembly import Assembler, SeederAssembler
 from baclib.seq.gene import GeneFinder
 from baclib.seq.hashing import NtHash2
 from baclib.seq.kmers.seeds import MinimizerSeeder
-from clio.agent import AgentResult
+from clio.agent import AgentResult, StreamIO
 from clio.arg import Arg
 from clio.cli import Cli, PackageMeta
 from clio.color import Colors
 from clio.command import Command
+from clio.spinner import Spinner
 
 from plong.assemble import PlasmidAssembler
 from plong.cluster import Clusterer, PlasmidClusterFlags
@@ -45,6 +47,43 @@ from plong.pipeline import PlongPipeline
 from plong.prior import PriorBuilder
 from plong.search import Searcher
 from plong.tsv import PlongTsv
+
+
+@final
+class _LiveSpinner(Spinner):
+    r"""`Spinner` subclass that clears silently on clean exit when `persist_on_success` is `False` (`-V`)."""
+
+    __slots__ = ("_persist_on_success",)
+
+    def __init__(
+        self, message: str, *, agent_mode: bool | None = None, enabled: bool = True, persist_on_success: bool = True
+    ) -> None:
+        super().__init__(message, agent_mode=agent_mode, enabled=enabled)
+        self._persist_on_success = persist_on_success
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: types.TracebackType | None
+    ) -> None:
+        if not self._enabled or exc_type is not None or self._persist_on_success:
+            super().__exit__(exc_type, exc_val, exc_tb)
+            return
+        stream = self._resolve_stream()
+        try:
+            if self._interactive:
+                self._stop_event.set()
+                if self._thread is not None:
+                    self._thread.join(timeout=1.0)
+                    self._thread = None
+        finally:
+            if self._active_token is not None:
+                type(self)._ACTIVE.reset(self._active_token)
+                self._active_token = None
+            if self._interactive:
+                with self._lock:
+                    try:
+                        StreamIO.write(b"\r\033[2K\033[?25h", stream, end=b"")
+                    except OSError:
+                        pass
 
 
 @final
@@ -80,75 +119,80 @@ class _CliShared:
         return (Path("-"),)
 
     @staticmethod
-    def emit_step(cli: Cli | None, ev: StepEvent) -> None:
-        if cli is not None:
-            metrics_str = ", ".join(f"{k}={v}" for k, v in ev.metrics.items())
-            cli.msg(f"  {Colors.cyan(ev.step):<18} {ev.elapsed_s * 1000:7.1f} ms  ({metrics_str})")
+    def emit_step(cli: Cli | None, ev: StepEvent, *, prefix: str | None = None) -> None:
+        if cli is None:
+            return
+
+        def _fmt() -> str:
+            label = f"{prefix} · {ev.step}" if prefix else ev.step
+            width = 22 if prefix else 18
+            dur = f"{ev.elapsed_s * 1000:7.1f} ms" if ev.elapsed_s < 1.0 else f"{ev.elapsed_s:8.2f} s"
+            metrics_str = ", ".join(
+                f"{k}={int(v):,}" if isinstance(v, numbers.Integral) and not isinstance(v, bool) else f"{k}={v}"
+                for k, v in ev.metrics.items()
+            )
+            suffix = f"  ({metrics_str})" if metrics_str else ""
+            return f"  {Colors.cyan(f'{label:<{width}}')} {dur}{suffix}"
+
+        cli.msg(_fmt)
 
     @staticmethod
-    def emit_box(cli: Cli | None, title: str, lines: Sequence[str], *, enabled: bool) -> None:
-        if enabled and cli is not None:
-            cli.msg(Colors.box("\n".join(lines), title=title))
+    def save_archive(batch: Any, output: Path, on_prog: Callable[[str], None] | None, done_msg: str) -> int:
+        if on_prog is not None:
+            on_prog(f"saving · writing {output}...")
+        size_bytes = Archive.save_atomic(batch, output)
+        if on_prog is not None:
+            on_prog(done_msg)
+        return size_bytes
+
+    @staticmethod
+    def emit_box(cli: Cli | None, title: str, rows: Sequence[tuple[str, str]]) -> None:
+        if cli is not None:
+            width = max((len(k) for k, _ in rows), default=0)
+            cli.msg(lambda: Colors.box("\n".join(f"{k:<{width}} : {v}" for k, v in rows), title=title))
 
     @classmethod
     def finish_archive(
-        cls,
-        cli: Cli | None,
-        title: str,
-        t0: float,
-        summary: dict[str, Any],
-        lines: Sequence[str],
-        *,
-        enabled: bool,
+        cls, cli: Cli | None, title: str, t0: float, summary: dict[str, Any], rows: Sequence[tuple[str, str]]
     ) -> dict[str, Any]:
-        out = {**summary, "elapsed_s": round(time.perf_counter() - t0, 6)}
+        out = {**summary, "elapsed_s": Archive.active_elapsed_s(t0)}
+        disp_out = "stdout" if Archive.is_stdout(out["output"]) else out["output"]
         cls.emit_box(
             cli,
             title,
             [
-                *lines,
-                f"Archive  : {out['output']} ({out['size_bytes']:,} bytes)",
-                f"Elapsed  : {out['elapsed_s']:.3f} s",
+                *rows,
+                ("Archive", f"{disp_out} ({out['size_bytes']:,} bytes)"),
+                ("Elapsed", f"{out['elapsed_s']:.3f} s"),
             ],
-            enabled=enabled,
         )
         return out
 
     @classmethod
     @contextmanager
     def live_status(
-        cls,
-        cli: Cli | None,
-        initial: str,
-        *,
-        is_verbose: bool,
-        is_stdout: bool = False,
+        cls, cli: Cli | None, initial: str, *, output: Any = None, inputs: Any = None
     ) -> Generator[Callable[[str], None] | None]:
-        use_spinner = (
-            cli is not None
-            and not is_stdout
-            and not cli.agent_mode
-            and AgentResult._ACTIVE_MESSAGE_SINK.get() is None
-            and hasattr(sys.stderr, "isatty")
-            and sys.stderr.isatty()
-        )
-        if not use_spinner:
-            cb = (lambda ev: cls.emit_step(cli, ev)) if is_verbose else None
-            with StepEvent.listen(cb):
+        Archive.reset_stdin_wait()
+        is_piped = Archive.has_stdout(output) or Archive.has_stdin(inputs)
+        if cli is None:
+            with StepEvent.listen(None):
                 yield None
             return
-        assert cli is not None
-        with cli.spinner(initial) as sp:
+        use_spinner = (
+            not is_piped and not cli.agent_mode and not AgentResult.is_capturing() and StreamIO.is_tty("stderr")
+        )
+        prefix = initial.split(" · ", 1)[0] if is_piped else None
+        with _LiveSpinner(
+            initial, agent_mode=cli.agent_mode, enabled=use_spinner, persist_on_success=not cli.verbose
+        ) as sp:
 
             def _on_step(ev: StepEvent) -> None:
-                if is_verbose:
-                    sys.stderr.write("\r\033[2K")
-                    sys.stderr.flush()
-                    cls.emit_step(cli, ev)
                 sp.update(f"{ev.step} · complete")
+                cls.emit_step(cli, ev, prefix=prefix)
 
             with StepEvent.listen(_on_step):
-                yield sp.update
+                yield sp.update if use_spinner else None
 
 
 @final
@@ -159,13 +203,7 @@ class Fetch(Command):
         self,
         *,
         output: Annotated[
-            Path,
-            Arg(
-                short="-o",
-                group="Outputs",
-                block_tty="stdout",
-                help="Output `.bacz` or FASTA path, or `-` for stdout.",
-            ),
+            Path, Arg(short="-o", group="Outputs", block_tty="stdout", help="Output `.bacz`/FASTA path, or `-`.")
         ] = Path("-"),
         min_length: Annotated[int, Arg(group="PLSDB Filters", help="Minimum plasmid length in bp.")] = 2_000,
         max_length: Annotated[
@@ -189,10 +227,7 @@ class Fetch(Command):
         chunk_size: Annotated[int, Arg(group="Streaming", help="Accessions fetched per PLSDB FASTA job.")] = 1_000,
     ) -> dict[str, Any]:
         r"""Query PLSDB 2025 and stream filtered, topology-tagged plasmid sequences to `output`."""
-        is_verbose = self.cli is not None and self.cli.verbose
-        with _CliShared.live_status(
-            self.cli, "fetch · querying PLSDB 2025...", is_verbose=is_verbose, is_stdout=Archive.is_stdout(output)
-        ) as on_prog:
+        with _CliShared.live_status(self.cli, "fetch · querying PLSDB 2025...", output=output) as on_prog:
             summary = PlongPipeline.fetch_plsdb(
                 output,
                 min_length=min_length,
@@ -204,18 +239,21 @@ class Fetch(Command):
                 limit=limit,
                 on_progress=on_prog,
             )
+            if on_prog is not None:
+                on_prog(f"Fetched {summary['n_kept']:,} plasmids ({summary['total_bp']:,} bp) -> {output}")
+        s = summary
+        disp_out = "stdout" if Archive.is_stdout(s["output"]) else s["output"]
         _CliShared.emit_box(
             self.cli,
             "plong fetch",
             [
-                f"PLSDB    : {summary['n_matched_accessions']:,} matched, {summary['n_excluded']:,} excluded",
-                f"Emitted  : {summary['n_kept']:,} plasmids ({summary['n_circular']:,} circular, {summary['total_bp']:,} bp)",
-                f"Output   : {summary['output']} ({summary['format']}, {summary['size_bytes']:,} bytes)",
-                f"Elapsed  : {summary['elapsed_s']:.3f} s",
+                ("PLSDB", f"{s['n_matched_accessions']:,} matched, {s['n_excluded']:,} excluded"),
+                ("Emitted", f"{s['n_kept']:,} plasmids ({s['n_circular']:,} circular, {s['total_bp']:,} bp)"),
+                ("Output", f"{disp_out} ({s['format']}, {s['size_bytes']:,} bytes)"),
+                ("Elapsed", f"{s['elapsed_s']:.3f} s"),
             ],
-            enabled=is_verbose,
         )
-        return summary
+        return s
 
 
 @final
@@ -255,7 +293,6 @@ class Prior(Command):
     ) -> dict[str, Any]:
         r"""Compile orthologous-family synteny transitions and write [`PanPriors`][plong.prior.PanPriors] to `output`."""
         t0 = time.perf_counter()
-        is_verbose = self.cli is not None and self.cli.verbose
         pipe = PlongPipeline(
             extractor=Extractor(gene_finder=gene_finder, circular=_CliShared.TOPOLOGY_MAP[topology], per_file=per_file)
         )
@@ -267,16 +304,12 @@ class Prior(Command):
             community_resolution=community_resolution,
         )
         with _CliShared.live_status(
-            self.cli,
-            "prior · compiling pan-gene transitions...",
-            is_verbose=is_verbose,
-            is_stdout=Archive.is_stdout(output),
+            self.cli, "prior · compiling pan-gene transitions...", output=output, inputs=inputs
         ) as on_prog:
             priors = pipe.run_files(inputs, target="priors", prior_builder=pb, on_progress=on_prog)
-            if on_prog is not None:
-                on_prog(f"saving · writing {output}...")
-            size_bytes = Archive.save_atomic(priors, output)
-        summary = {
+            done = f"Compiled {priors.num_families:,} families ({priors.num_transitions:,} transitions) -> {output}"
+            size_bytes = _CliShared.save_archive(priors, output, on_prog, done)
+        s = {
             "n_source_plasmids": priors.num_source_plasmids,
             "n_families": priors.num_families,
             "n_transitions": priors.num_transitions,
@@ -289,12 +322,14 @@ class Prior(Command):
             self.cli,
             "plong prior",
             t0,
-            summary,
+            s,
             [
-                f"Families : {summary['n_families']:,} ({summary['n_transitions']:,} transitions, {summary['n_communities']:,} communities)",
-                f"Cohort   : {summary['n_source_plasmids']:,} source plasmids (max_hops={summary['max_hops']})",
+                (
+                    "Families",
+                    f"{s['n_families']:,} ({s['n_transitions']:,} transitions, {s['n_communities']:,} communities)",
+                ),
+                ("Cohort", f"{s['n_source_plasmids']:,} source plasmids (max_hops={s['max_hops']})"),
             ],
-            enabled=is_verbose,
         )
 
 
@@ -340,7 +375,6 @@ class Assemble(Command):
         r"""Assemble plasmids into a plain `baclib.seq.assembly.Assemblies` `.bacz` archive."""
         t0 = time.perf_counter()
         eff_inputs = _CliShared.resolve_read_inputs(self, inputs, long)
-        is_verbose = self.cli is not None and self.cli.verbose
         pa = PlasmidAssembler(
             assembler=assembler,
             mdbg=mdbg,
@@ -351,7 +385,7 @@ class Assemble(Command):
             rescue_unmapped_short=not no_rescue,
         )
         with _CliShared.live_status(
-            self.cli, "assemble · assembling plasmids...", is_verbose=is_verbose, is_stdout=Archive.is_stdout(output)
+            self.cli, "assemble · assembling plasmids...", output=output, inputs=(database, eff_inputs, long)
         ) as on_prog:
             metrics = PlongPipeline.assemble_files(
                 database,
@@ -363,16 +397,21 @@ class Assemble(Command):
                 interleaved=_CliShared.INTERLEAVED_MAP[interleaved],
                 on_progress=on_prog,
             )
+            if on_prog is not None:
+                on_prog(
+                    f"Assembled {metrics['n_plasmids']:,} plasmids ({metrics['n_unitigs']:,} unitigs, "
+                    f"{metrics['total_bp']:,} bp) -> {output}"
+                )
+        m = metrics
         return _CliShared.finish_archive(
             self.cli,
             "plong assemble",
             t0,
-            metrics,
+            m,
             [
-                f"Plasmids : {metrics['n_plasmids']:,} ({metrics['n_unitigs']:,} unitigs, {metrics['total_bp']:,} bp)",
-                f"Graph    : {metrics['n_edges']:,} links, {metrics['n_walks']:,} walks",
+                ("Plasmids", f"{m['n_plasmids']:,} ({m['n_unitigs']:,} unitigs, {m['total_bp']:,} bp)"),
+                ("Graph", f"{m['n_edges']:,} links, {m['n_walks']:,} walks"),
             ],
-            enabled=is_verbose,
         )
 
 
@@ -392,13 +431,7 @@ class Extract(Command):
         ] = (Path("-"),),
         *,
         output: Annotated[
-            Path,
-            Arg(
-                short="-o",
-                group="Outputs",
-                block_tty="stdout",
-                help="`Genomes` `.bacz` output path, or `-` for stdout.",
-            ),
+            Path, Arg(short="-o", group="Outputs", block_tty="stdout", help="`Genomes` `.bacz` output or `-`.")
         ] = Path("-"),
         topology: Annotated[
             Literal["auto", "circular", "linear"],
@@ -416,32 +449,22 @@ class Extract(Command):
         if batch_size < 0:
             raise ValueError(f"batch_size must be >= 0, got {batch_size}.")
         t_start = time.perf_counter()
-        is_verbose = self.cli is not None and self.cli.verbose
-
-        extractor = Extractor(
-            gene_finder=gene_finder,
-            circular=_CliShared.TOPOLOGY_MAP[topology],
-            per_file=per_file,
+        pipe = PlongPipeline(
+            extractor=Extractor(gene_finder=gene_finder, circular=_CliShared.TOPOLOGY_MAP[topology], per_file=per_file)
         )
-        pipe = PlongPipeline(extractor=extractor)
         with _CliShared.live_status(
-            self.cli,
-            "extract · ingesting plasmid FASTA inputs...",
-            is_verbose=is_verbose,
-            is_stdout=Archive.is_stdout(output),
+            self.cli, "extract · ingesting plasmid FASTA inputs...", output=output, inputs=inputs
         ) as on_prog:
             if batch_size > 0:
                 if on_prog is not None:
                     on_prog(f"extract · streaming chunks (batch_size={batch_size:,}) -> {output}...")
-                counts = pipe.stream_extract_files(inputs, output, batch_size=batch_size)
-                summary = {**counts, "output": str(output), "elapsed_s": round(time.perf_counter() - t_start, 6)}
+                s = {**pipe.stream_extract_files(inputs, output, batch_size=batch_size), "output": str(output)}
             else:
                 plasmids = pipe.run_files(inputs, target="genomes")
-                if on_prog is not None:
-                    on_prog(f"saving · writing {output}...")
-                size_bytes = Archive.save_atomic(plasmids, output)
+                done = f"Extracted {len(plasmids):,} plasmids ({plasmids.total_nodes:,} ORFs) -> {output}"
+                size_bytes = _CliShared.save_archive(plasmids, output, on_prog, done)
                 n_p = len(plasmids)
-                summary = {
+                s = {
                     "n_plasmids": n_p,
                     "n_orfs": plasmids.total_nodes,
                     "n_edges": plasmids.total_edges,
@@ -450,22 +473,20 @@ class Extract(Command):
                     "total_bp": int(np.sum(plasmids.lengths_bp)) if n_p > 0 else 0,
                     "output": str(output),
                     "size_bytes": size_bytes,
-                    "elapsed_s": round(time.perf_counter() - t_start, 6),
                 }
-            if on_prog is not None:
-                on_prog(f"Extracted {summary['n_plasmids']:,} plasmids ({summary['n_orfs']:,} ORFs) -> {output}")
+            if batch_size > 0 and on_prog is not None:
+                on_prog(f"Extracted {s['n_plasmids']:,} plasmids ({s['n_orfs']:,} ORFs) -> {output}")
 
         return _CliShared.finish_archive(
             self.cli,
             "plong extract",
             t_start,
-            summary,
+            s,
             [
-                f"Plasmids : {summary['n_plasmids']:,} ({summary['n_circular']:,} circular, {summary['n_zero_orf']:,} 0-ORF)",
-                f"ORFs     : {summary['n_orfs']:,} ({summary['n_edges']:,} synteny edges)",
-                f"Total bp : {summary['total_bp']:,} bp",
+                ("Plasmids", f"{s['n_plasmids']:,} ({s['n_circular']:,} circular, {s['n_zero_orf']:,} 0-ORF)"),
+                ("ORFs", f"{s['n_orfs']:,} ({s['n_edges']:,} synteny edges)"),
+                ("Total bp", f"{s['total_bp']:,} bp"),
             ],
-            enabled=is_verbose,
         )
 
 
@@ -511,36 +532,22 @@ class Compact(Command):
     ) -> dict[str, Any]:
         r"""Build or extend a [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database archive."""
         t_start = time.perf_counter()
-        is_verbose = self.cli is not None and self.cli.verbose
-
-        extractor = Extractor(
-            gene_finder=gene_finder,
-            circular=_CliShared.TOPOLOGY_MAP[topology],
-            per_file=per_file,
-        )
-        compactor = Compactor(
-            min_aa_identity=min_aa_identity,
-            min_aa_coverage=min_aa_coverage,
-            max_homologs=max_homologs,
-            keyframe_similarity=keyframe_similarity,
-            on_duplicate=on_duplicate,
+        pipe = PlongPipeline(
+            extractor=Extractor(gene_finder=gene_finder, circular=_CliShared.TOPOLOGY_MAP[topology], per_file=per_file),
+            compactor=Compactor(
+                min_aa_identity=min_aa_identity,
+                min_aa_coverage=min_aa_coverage,
+                max_homologs=max_homologs,
+                keyframe_similarity=keyframe_similarity,
+                on_duplicate=on_duplicate,
+            ),
         )
         with _CliShared.live_status(
-            self.cli,
-            "compact · loading plasmid archives...",
-            is_verbose=is_verbose,
-            is_stdout=Archive.is_stdout(output),
+            self.cli, "compact · loading plasmid archives...", output=output, inputs=(inputs, base)
         ) as on_prog:
-            pan = PlongPipeline(extractor=extractor, compactor=compactor).run_files(
-                inputs, target="pan", base=base, on_progress=on_prog
-            )
-            if on_prog is not None:
-                on_prog(f"saving · writing {output}...")
-            size_bytes = Archive.save_atomic(pan, output)
-            if on_prog is not None:
-                on_prog(
-                    f"Compacted {len(pan):,} plasmids ({pan.num_proteins:,} proteins, {pan.num_alleles:,} alleles) -> {output}"
-                )
+            pan = pipe.run_files(inputs, target="pan", base=base, on_progress=on_prog)
+            done = f"Compacted {len(pan):,} plasmids ({pan.num_proteins:,} proteins, {pan.num_alleles:,} alleles) -> {output}"
+            size_bytes = _CliShared.save_archive(pan, output, on_prog, done)
         summary = {
             "n_plasmids": len(pan),
             "n_orfs": pan.total_nodes,
@@ -558,11 +565,10 @@ class Compact(Command):
             t_start,
             summary,
             [
-                f"Plasmids : {summary['n_plasmids']:,} ({summary['n_orfs']:,} ORFs, {summary['n_edges']:,} edges)",
-                f"Alleles  : {summary['n_alleles']:,} unique ({summary['n_keyframes']:,} keyframes)",
-                f"Proteins : {summary['n_proteins']:,} unique (H nnz={summary['homology_nnz']:,})",
+                ("Plasmids", f"{summary['n_plasmids']:,} ({summary['n_orfs']:,} ORFs, {summary['n_edges']:,} edges)"),
+                ("Alleles", f"{summary['n_alleles']:,} unique ({summary['n_keyframes']:,} keyframes)"),
+                ("Proteins", f"{summary['n_proteins']:,} unique (H nnz={summary['homology_nnz']:,})"),
             ],
-            enabled=is_verbose,
         )
 
 
@@ -609,8 +615,6 @@ class Compare(Command):
     ) -> dict[str, Any]:
         r"""Run pairwise plasmid comparison and write [`PlasmidComparisons`][plong.compare.PlasmidComparisons] to `output`."""
         t_start = time.perf_counter()
-        is_verbose = self.cli is not None and self.cli.verbose
-
         comparator = Comparator(
             min_prefilter_sim=min_prefilter_sim,
             max_candidates=max_candidates,
@@ -621,20 +625,14 @@ class Compare(Command):
             store_alignments=not no_alignments,
         )
         with _CliShared.live_status(
-            self.cli,
-            "compare · aligning plasmid synteny graphs...",
-            is_verbose=is_verbose,
-            is_stdout=Archive.is_stdout(output),
+            self.cli, "compare · aligning plasmid synteny graphs...", output=output, inputs=inputs
         ) as on_prog:
             comparisons = PlongPipeline(comparator=comparator).run_files(inputs, target="comparisons", queries=queries)
-            if on_prog is not None:
-                on_prog(f"saving · writing {output}...")
-            size_bytes = Archive.save_atomic(comparisons, output)
-            if on_prog is not None:
-                on_prog(f"Compared {comparisons.num_plasmids:,} plasmids ({len(comparisons):,} pairs) -> {output}")
+            done = f"Compared {comparisons.num_plasmids:,} plasmids ({len(comparisons):,} pairs) -> {output}"
+            size_bytes = _CliShared.save_archive(comparisons, output, on_prog, done)
         n_pairs = len(comparisons)
         dec, div = comparisons.decomps, comparisons.divergences
-        summary = {
+        s = {
             "n_plasmids": comparisons.num_plasmids,
             "n_pairs": n_pairs,
             "n_matched_orthologs": int(np.sum(comparisons.matched_genes)) if n_pairs > 0 else 0,
@@ -653,13 +651,12 @@ class Compare(Command):
             self.cli,
             "plong compare",
             t_start,
-            summary,
+            s,
             [
-                f"Plasmids : {summary['n_plasmids']:,} ({summary['n_pairs']:,} compared pairs)",
-                f"Matches  : {summary['n_matched_orthologs']:,} orthologs (mean backbone={summary['mean_backbone_sim']:.3f})",
-                f"Signals  : {summary['n_identical_pairs']:,} identical-allele, {summary['n_inversion_pairs']:,} inversion pairs",
+                ("Plasmids", f"{s['n_plasmids']:,} ({s['n_pairs']:,} compared pairs)"),
+                ("Matches", f"{s['n_matched_orthologs']:,} orthologs (mean backbone={s['mean_backbone_sim']:.3f})"),
+                ("Signals", f"{s['n_identical_pairs']:,} identical-allele, {s['n_inversion_pairs']:,} inversion pairs"),
             ],
-            enabled=is_verbose,
         )
 
 
@@ -695,8 +692,6 @@ class Cluster(Command):
     ) -> dict[str, Any]:
         r"""Run three-tier plasmid clustering and write [`PlasmidClusters`][plong.cluster.PlasmidClusters] to `output`."""
         t_start = time.perf_counter()
-        is_verbose = self.cli is not None and self.cli.verbose
-
         clusterer = Clusterer(
             min_backbone_sim=min_backbone_sim,
             community_resolution=community_resolution,
@@ -711,19 +706,13 @@ class Cluster(Command):
             seed=seed,
         )
         with _CliShared.live_status(
-            self.cli,
-            "cluster · partitioning plasmid tiers...",
-            is_verbose=is_verbose,
-            is_stdout=Archive.is_stdout(output),
+            self.cli, "cluster · partitioning plasmid tiers...", output=output, inputs=inputs
         ) as on_prog:
             clusters = PlongPipeline(clusterer=clusterer).run_files(inputs, target="clusters")
-            if on_prog is not None:
-                on_prog(f"saving · writing {output}...")
-            size_bytes = Archive.save_atomic(clusters, output)
-            if on_prog is not None:
-                on_prog(f"Clustered {clusters.num_plasmids:,} plasmids into {len(clusters):,} communities -> {output}")
+            done = f"Clustered {clusters.num_plasmids:,} plasmids into {len(clusters):,} communities -> {output}"
+            size_bytes = _CliShared.save_archive(clusters, output, on_prog, done)
         flags, n_pl, n_comm = clusters.assignments.flags, clusters.num_plasmids, len(clusters)
-        summary = {
+        s = {
             "n_plasmids": n_pl,
             "n_communities": n_comm,
             "n_subtypes": clusters.num_subtypes,
@@ -736,17 +725,18 @@ class Cluster(Command):
             "output": str(output),
             "size_bytes": size_bytes,
         }
+        tiers = f"{s['n_communities']:,} communities -> {s['n_subtypes']:,} subtypes -> {s['n_outbreaks']:,} outbreaks"
+        roles = f"{s['n_singletons']:,} singletons, {s['n_fragments']:,} fragments, {s['n_cointegrates']:,} cointegrates, {s['n_hubs']:,} hubs"
         return _CliShared.finish_archive(
             self.cli,
             "plong cluster",
             t_start,
-            summary,
+            s,
             [
-                f"Plasmids : {summary['n_plasmids']:,} (largest community={summary['largest_community']:,})",
-                f"Tiers    : {summary['n_communities']:,} communities -> {summary['n_subtypes']:,} subtypes -> {summary['n_outbreaks']:,} outbreaks",
-                f"Roles    : {summary['n_singletons']:,} singletons, {summary['n_fragments']:,} fragments, {summary['n_cointegrates']:,} cointegrates, {summary['n_hubs']:,} hubs",
+                ("Plasmids", f"{s['n_plasmids']:,} (largest community={s['largest_community']:,})"),
+                ("Tiers", tiers),
+                ("Roles", roles),
             ],
-            enabled=is_verbose,
         )
 
 
@@ -819,7 +809,6 @@ class Search(Command):
     ) -> dict[str, Any]:
         r"""Search `inputs` against `database` and write [`SearchHits`][plong.search.SearchHits] to `output`."""
         t_start = time.perf_counter()
-        is_verbose = self.cli is not None and self.cli.verbose
         extractor = Extractor(gene_finder=gene_finder, circular=_CliShared.TOPOLOGY_MAP[topology], per_file=per_file)
         searcher = Searcher(
             min_plasmid_coverage=min_plasmid_coverage,
@@ -833,8 +822,8 @@ class Search(Command):
         with _CliShared.live_status(
             self.cli,
             "search · loading database & queries...",
-            is_verbose=is_verbose,
-            is_stdout=Archive.is_stdout(output),
+            output=(output, dump_queries, append_db),
+            inputs=(database, inputs),
         ) as on_prog:
             metrics = PlongPipeline(extractor=extractor).search_files(
                 database,
@@ -854,17 +843,19 @@ class Search(Command):
                     f"Searched {metrics['n_queries']:,} queries ({metrics['n_plasmid_matches']:,} plasmid matches, "
                     f"{metrics['n_hits']:,} hits) -> {output}"
                 )
-        lines = [
-            f"Queries  : {metrics['n_queries']:,} ({metrics['n_plasmid_matches']:,} plasmid matches, {metrics['n_mobile_only']:,} mobile-only)",
-            f"Hits     : {metrics['n_hits']:,} against {metrics['n_targets']:,} database plasmids",
+        m = metrics
+        rows: list[tuple[str, str]] = [
+            (
+                "Queries",
+                f"{m['n_queries']:,} ({m['n_plasmid_matches']:,} plasmid matches, {m['n_mobile_only']:,} mobile-only)",
+            ),
+            ("Hits", f"{m['n_hits']:,} against {m['n_targets']:,} database plasmids"),
         ]
-        if metrics["dump_queries"] is not None:
-            lines.append(f"Dumped   : {metrics['dump_queries']}")
-        if metrics["updated_database"] is not None:
-            lines.append(f"Database : {metrics['updated_database']} (+{metrics['n_appended']:,} appended)")
-        return _CliShared.finish_archive(
-            self.cli, "plong search", t_start, {**metrics, "output": str(output)}, lines, enabled=is_verbose
-        )
+        if m["dump_queries"] is not None:
+            rows.append(("Dumped", str(m["dump_queries"])))
+        if m["updated_database"] is not None:
+            rows.append(("Database", f"{m['updated_database']} (+{m['n_appended']:,} appended)"))
+        return _CliShared.finish_archive(self.cli, "plong search", t_start, {**m, "output": str(output)}, rows)
 
 
 @final
@@ -882,6 +873,22 @@ class Viz(Command):
             )
             raise RuntimeError(msg) from exc
 
+    type Mode = Literal[
+        "auto",
+        "assembly",
+        "pan",
+        "collapsed",
+        "constellation",
+        "plasmids",
+        "backbone",
+        "cargo",
+        "outbreak",
+        "communities",
+        "subtypes",
+        "outbreaks",
+        "hits",
+    ]
+
     def __call__(
         self,
         input: Annotated[
@@ -889,21 +896,7 @@ class Viz(Command):
         ] = Path("-"),
         *,
         mode: Annotated[
-            Literal[
-                "auto",
-                "assembly",
-                "pan",
-                "collapsed",
-                "constellation",
-                "plasmids",
-                "backbone",
-                "cargo",
-                "outbreak",
-                "communities",
-                "subtypes",
-                "outbreaks",
-                "hits",
-            ],
+            Viz.Mode,
             Arg(short="-m", group="Graph View", help="Graph view mode (`auto` chooses views for the archive kind)."),
         ] = "auto",
         min_similarity: Annotated[float | None, Arg(group="Graph View", help="Optional similarity cutoff.")] = None,
@@ -917,7 +910,7 @@ class Viz(Command):
     ) -> dict[str, Any]:
         r"""Detect the `.bacz` / `.gfa` container kind and build or serve an interactive Cosmograph WebGL viewer."""
         t_start = time.perf_counter()
-        is_verbose = self.cli is not None and self.cli.verbose
+        Archive.reset_stdin_wait()
         viz = self._load_visualizer_cls()(
             mode=mode, min_similarity=min_similarity, include_homology=include_homology, max_ring_orfs=max_ring_orfs
         )
@@ -945,7 +938,7 @@ class Viz(Command):
         else:
             cli = self.cli
             on_listen = (
-                (lambda u: cli.msg(f"  {Colors.cyan('serving'):<18} {u}")) if (is_verbose and cli is not None) else None
+                (lambda u: cli.msg(lambda: f"  {Colors.cyan(f'{"serving":<18}')} {u}")) if cli is not None else None
             )
             info = viz.serve(
                 insp, output=output, port=port, open_browser=True, keep_alive=keep_alive, on_listen=on_listen
@@ -962,19 +955,19 @@ class Viz(Command):
             "html_output": str(output) if output is not None else None,
             "parquet_files": parquet_files,
             "url": info["url"],
-            "elapsed_s": round(time.perf_counter() - t_start, 6),
+            "elapsed_s": Archive.active_elapsed_s(t_start),
         }
-        lines = [
-            f"Input    : {summary['input']}",
-            f"Detected : {summary['detected_kind']} ({summary['batch_type']})",
-            f"Views    : {', '.join(summary['views'])} (default={summary['default_view']})",
-            f"Graph    : {summary['n_points']:,} nodes, {summary['n_links']:,} links",
-            *([] if summary["html_output"] is None else [f"HTML     : {summary['html_output']}"]),
-            *([] if not parquet_files else [f"Parquet  : {', '.join(parquet_files)}"]),
-            *([] if info["url"] is None else [f"URL      : {info['url']}"]),
-            f"Elapsed  : {summary['elapsed_s']:.3f} s",
+        rows: list[tuple[str, str]] = [
+            ("Input", str(summary["input"])),
+            ("Detected", f"{summary['detected_kind']} ({summary['batch_type']})"),
+            ("Views", f"{', '.join(summary['views'])} (default={summary['default_view']})"),
+            ("Graph", f"{summary['n_points']:,} nodes, {summary['n_links']:,} links"),
+            *([] if summary["html_output"] is None else [("HTML", str(summary["html_output"]))]),
+            *([] if not parquet_files else [("Parquet", ", ".join(parquet_files))]),
+            *([] if info["url"] is None else [("URL", str(info["url"]))]),
+            ("Elapsed", f"{summary['elapsed_s']:.3f} s"),
         ]
-        _CliShared.emit_box(self.cli, "plong viz", lines, enabled=is_verbose)
+        _CliShared.emit_box(self.cli, "plong viz", rows)
         return summary
 
 
@@ -1009,28 +1002,27 @@ class Tsv(Command):
         na: Annotated[str, Arg(group="Formatting", help="Placeholder for missing or NaN values.")] = "NA",
     ) -> dict[str, Any]:
         r"""Detect the `.bacz` batch type and stream rows to a TSV file or stdout."""
-        is_stdout = Archive.is_stdout(output)
-        is_verbose = self.cli is not None and self.cli.verbose and not is_stdout
-        if is_stdout:
+        if Archive.is_stdout(output):
             return PlongTsv.export(
                 input, "-", table=table, columns=columns, header=not no_header, na_rep=na, float_precision=precision
             )
-        with _CliShared.live_status(self.cli, "tsv · exporting...", is_verbose=is_verbose):
-            summary = PlongTsv.export(
+        with _CliShared.live_status(self.cli, "tsv · exporting...", output=output, inputs=input) as on_prog:
+            s = PlongTsv.export(
                 input, output, table=table, columns=columns, header=not no_header, na_rep=na, float_precision=precision
             )
+            if on_prog is not None:
+                on_prog(f"Exported {s['batch_type']}.{s['table']} ({s['bytes_written']:,} B) -> {output}")
         _CliShared.emit_box(
             self.cli,
             "plong tsv",
             [
-                f"Input    : {summary['input']}",
-                f"Table    : {summary['batch_type']}.{summary['table']} ({len(summary['columns'])} cols)",
-                f"Output   : {summary['output']} ({summary['bytes_written']:,} B)",
-                f"Elapsed  : {summary['elapsed_s']:.3f} s",
+                ("Input", str(s["input"])),
+                ("Table", f"{s['batch_type']}.{s['table']} ({len(s['columns'])} cols)"),
+                ("Output", f"{s['output']} ({s['bytes_written']:,} B)"),
+                ("Elapsed", f"{s['elapsed_s']:.3f} s"),
             ],
-            enabled=is_verbose,
         )
-        return summary
+        return s
 
 
 @final

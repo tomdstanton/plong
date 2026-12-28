@@ -386,7 +386,7 @@ class PriorBuilder(Tool[PanPlasmids, PanPriors]):
         m_pl = len(pan)
         if m_pl == 0 or pan.total_nodes == 0 or pan.num_proteins == 0:
             out = PanPriors.empty().replace(meta=np.array([m_pl, 0, int(self.max_hops)], dtype=np.int64))
-            StepEvent.emit("prior", t0, {"n_plasmids": m_pl, "n_families": 0, "n_transitions": 0})
+            StepEvent.emit("transitions", t0, {"n_plasmids": m_pl, "n_families": 0, "n_transitions": 0})
             return out
 
         t_col = time.perf_counter()

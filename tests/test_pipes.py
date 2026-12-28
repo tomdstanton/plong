@@ -260,7 +260,7 @@ class TestPlongPipes:
 
         # Duplicate stdin/stdout and --in-place on stdin DB errors
         with pytest.raises(ValueError, match="read once"):
-            Archive.validate_single_stdin([Path("-")], Path("stdin"))
+            Archive.validate_single_stdin([Path("-")], Path("/dev/stdin"))
         with pytest.raises(ValueError, match="read once"):
             _PipeFixture.run_piped(monkeypatch, ["search", "-", "-", "-o", str(tmp_path / "x.bacz")])
         with pytest.raises(ValueError, match="read once"):
@@ -283,15 +283,8 @@ class TestPlongPipes:
         pan_path = tmp_path / "pan.bacz"
         App.main(["compact", str(fa), "-t", "circular", "-o", str(pan_path)])
 
-        seq = (
-            _PipeFixture._SPACER
-            + _PipeFixture._SD
-            + _PipeFixture._ORF_A
-            + _PipeFixture._SPACER
-            + _PipeFixture._SD
-            + _PipeFixture._ORF_B
-            + _PipeFixture._SPACER
-        )
+        sp, sd = _PipeFixture._SPACER, _PipeFixture._SD
+        seq = sp + sd + _PipeFixture._ORF_A + sp + sd + _PipeFixture._ORF_B + sp
         gfa = tmp_path / "sample.gfa"
         BioIO.write(gfa, Assemblies.from_seqs(Seqs.from_parts([b"u0"], [seq]), circular=[True]), fmt="gfa")
 
@@ -329,3 +322,29 @@ class TestPlongPipes:
         lines = tsv_out.decode().splitlines()
         assert lines[0] == "query\ttarget"
         assert len(lines) >= 2
+
+    def test_piped_verbose_suppresses_spinner_and_prefixes_steps(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fa, fa_bytes = tmp_path / "plasmids.fna", _PipeFixture.sample_fasta_bytes()
+        fa.write_bytes(fa_bytes)
+        err_ext, err_cmp, err_plain = (
+            _FakeBinaryStdStream(tty=True),
+            _FakeBinaryStdStream(tty=True),
+            _FakeBinaryStdStream(),
+        )
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setenv("TERM", "xterm-256color")
+        monkeypatch.setattr(sys, "stderr", err_ext)
+        b_ext = _PipeFixture.run_piped(monkeypatch, ["extract", "-t", "circular", "-V"], fa_bytes)
+        monkeypatch.setattr(sys, "stderr", err_cmp)
+        _PipeFixture.run_piped(monkeypatch, ["compact", "-V", "-o", str(tmp_path / "pan.bacz")], b_ext, stdout_tty=True)
+        monkeypatch.setattr(sys, "stderr", err_plain)
+        _PipeFixture.run_piped(
+            monkeypatch, ["extract", str(fa), "-t", "circular", "-V", "-o", str(tmp_path / "g.bacz")], stdin_tty=True
+        )
+        ext_log, cmp_log, plain_log = err_ext.buffer.getvalue(), err_cmp.buffer.getvalue(), err_plain.buffer.getvalue()
+        assert b"\033[36m" in ext_log and b"extract \xc2\xb7 genes" in ext_log and b"\r\033[2K" not in ext_log
+        assert b"\033[?25l" not in cmp_log and b"loading plasmid archives" not in cmp_log
+        assert b"\033[36m" in cmp_log and b"compact \xc2\xb7 deduplicate" in cmp_log and b"\r\033[2K" not in cmp_log
+        assert b"\r\033[2K" not in plain_log and b"genes " in plain_log and b"extract \xc2\xb7" not in plain_log

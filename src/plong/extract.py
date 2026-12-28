@@ -57,7 +57,7 @@ from baclib.seq.models import Seqs
 from baclib.struct import Batch
 from baclib.types import Types
 
-from plong.io import StepEvent
+from plong.io import Archive, StepEvent
 
 type Plasmid = Genome
 type Plasmids = Genomes
@@ -413,6 +413,7 @@ class Extractor(Tool[Seqs, Genomes]):
                 f"Extractor expects a baclib Seqs batch, got {type(seqs).__name__}; "
                 "load FASTA files with Archive.read_fasta(...) first."
             )
+        w0 = Archive.stdin_wait_s()
         t0 = time.perf_counter()
         cleaned, contig_circ, rec_names, f_offs, rec_bps, rec_circ = self._prepare_records(
             seqs, file_offsets, record_names
@@ -426,6 +427,7 @@ class Extractor(Tool[Seqs, Genomes]):
                 "n_circular_plasmids": int(np.count_nonzero(rec_circ)),
                 "total_bp": int(np.sum(rec_bps)) if len(rec_bps) > 0 else 0,
             },
+            wait0=w0,
         )
 
         if len(rec_names) == 0:
@@ -489,6 +491,7 @@ class Extractor(Tool[Seqs, Genomes]):
         """
         if not isinstance(assemblies, Assemblies):
             raise TypeError(f"Extractor.from_assemblies expects Assemblies, got {type(assemblies).__name__}.")
+        w0 = Archive.stdin_wait_s()
         t0 = time.perf_counter()
         n_asm = len(assemblies)
         act_contigs = assemblies.active_contigs
@@ -514,6 +517,7 @@ class Extractor(Tool[Seqs, Genomes]):
                 "n_circular_plasmids": int(np.count_nonzero(rec_circ)),
                 "total_bp": int(np.sum(rec_bps)) if n_asm > 0 else 0,
             },
+            wait0=w0,
         )
         if n_asm == 0:
             return Genomes.empty()

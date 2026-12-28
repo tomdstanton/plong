@@ -48,7 +48,7 @@ import time
 from collections.abc import Buffer, Mapping, Sequence
 from io import BufferedIOBase, RawIOBase
 from pathlib import Path
-from typing import IO, Any, ClassVar, Literal, Never, cast, final
+from typing import IO, Any, ClassVar, Literal, Never, final
 
 import numpy as np
 from baclib.io.tsv import TsvWriter
@@ -935,6 +935,7 @@ class PlongTsv:
         float_precision: int,
         compression: str | None,
         t0: float,
+        wait0: float = 0.0,
     ) -> dict[str, Any]:
         batch_cls = type(batch)
         writer_cls, valid_tables, default_table = cls.writer_for(batch_cls)
@@ -963,13 +964,13 @@ class PlongTsv:
             "output": str(dest) if isinstance(dest, (str, Path)) else "<stream>",
             "columns": resolved_cols,
             "bytes_written": int(n_bytes),
-            "elapsed_s": round(time.perf_counter() - t0, 6),
+            "elapsed_s": Archive.active_elapsed_s(t0, wait0=wait0),
         }
 
     @classmethod
     def export(
         cls,
-        source: str | Path | Buffer | Batch[Any],
+        source: str | Path | Buffer | IO[bytes] | BufferedIOBase | RawIOBase | Batch[Any],
         dest: str | Path | IO[bytes] | BufferedIOBase | RawIOBase = "-",
         *,
         table: str | None = None,
@@ -980,13 +981,13 @@ class PlongTsv:
         float_precision: int = 6,
         compression: str | None = None,
     ) -> dict[str, Any]:
-        r"""Export a `.bacz` archive (`Path`, stdin, or buffer) or `Batch` to TSV or stdout (`-`).
+        r"""Export a `.bacz` archive (`Path`, stdin, stream, or buffer) or `Batch` to TSV or stdout (`-`).
 
         Streams Row Groups out of core for row-aligned tables (`plasmids`, `unitigs`, `links`, `orfs`,
         `comparisons`, `communities`, `hits`), while loading shared-catalog tables (`proteins`,
         `assignments`, `edges`) once so multi-Row-Group stores never duplicate shared rows.
         """
-        t0 = time.perf_counter()
+        t0, wait0 = time.perf_counter(), Archive.stdin_wait_s()
         parsed_cols = cls.parse_columns(columns)
         eff_dest: str | Path | IO[bytes] | BufferedIOBase | RawIOBase = "-" if Archive.is_stdout(dest) else dest
 
@@ -1003,14 +1004,17 @@ class PlongTsv:
                 float_precision=float_precision,
                 compression=compression,
                 t0=t0,
+                wait0=wait0,
             )
 
         if Archive.is_stdin(source):
             input_label = "stdin"
         elif isinstance(source, (bytes, bytearray, memoryview)):
             input_label = "<buffer>"
+        elif isinstance(source, (str, Path)):
+            input_label = str(Path(source))
         else:
-            input_label = str(Path(cast(str | Path, source)))
+            input_label = "<stream>"
 
         with Archive.open_bacz_reader(source) as rdr:
             batch_cls = rdr.batch_type
@@ -1033,6 +1037,7 @@ class PlongTsv:
                     float_precision=float_precision,
                     compression=compression,
                     t0=t0,
+                    wait0=wait0,
                 )
 
             writer_kwargs: dict[str, Any] = {
@@ -1071,5 +1076,5 @@ class PlongTsv:
             "output": str(eff_dest) if isinstance(eff_dest, (str, Path)) else "<stream>",
             "columns": resolved_cols,
             "bytes_written": int(n_bytes),
-            "elapsed_s": round(time.perf_counter() - t0, 6),
+            "elapsed_s": Archive.active_elapsed_s(t0, wait0=wait0),
         }

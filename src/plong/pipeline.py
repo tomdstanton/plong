@@ -891,7 +891,7 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
                 size_bytes = writer.bytes_written
 
             StepEvent.emit(
-                "fetch",
+                "download",
                 t1,
                 {"n_fetched": n_fetched, "n_kept": n_kept, "total_bp": total_bp, "size_bytes": size_bytes},
             )
@@ -943,6 +943,7 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
                 )
             eff_db = loaded
 
+        w_ing = Archive.stdin_wait_s()
         t_ing = time.perf_counter()
         if on_progress is not None:
             on_progress("assemble · ingesting sample reads/graph...")
@@ -961,6 +962,7 @@ class PlongPipeline(Pipeline[Seqs, PlasmidClusters]):
                 "n_long": int(np.count_nonzero(reads.is_long_mask)) if len(reads) > 0 else 0,
                 "has_graph": int(base_graph is not None),
             },
+            wait0=w_ing,
         )
 
         if on_progress is not None:
