@@ -1,12 +1,13 @@
 r"""Command-line interface for plong powered by [pyclio](https://github.com/tomdstanton/clio).
 
-Exposes eleven subcommands on [`App.CLI`][plong.cli.App]:
+Exposes twelve subcommands on [`App.CLI`][plong.cli.App]:
 
-- [`Fetch`][plong.cli.Fetch] (`plong fetch`): fetch filtered [PLSDB](https://ccb-microbe.cs.uni-saarland.de/plsdb2025/) 2025 plasmid sequences as `Seqs` `.bacz` or [FASTA](https://en.wikipedia.org/wiki/FASTA_format).
+- [`Fetch`][plong.cli.Fetch] (`plong fetch`): fetch filtered [PLSDB](https://ccb-microbe.cs.uni-saarland.de/plsdb2025/) 2025 plasmid sequences (with automatic NCBI `nuccore` failover) as `Seqs` `.bacz` or [FASTA](https://en.wikipedia.org/wiki/FASTA_format).
 - [`Prior`][plong.cli.Prior] (`plong prior`): compile a `PanPlasmids` pan-plasmid database into a `PanPriors` synteny-prior `.bacz`.
 - [`Assemble`][plong.cli.Assemble] (`plong assemble`): pan-gene-graph-guided plasmid assembly into an `Assemblies` `.bacz`.
 - [`Extract`][plong.cli.Extract] (`plong extract`): predict open reading frames (ORFs) and save gene-order graphs (`Genomes` `.bacz`).
 - [`Compact`][plong.cli.Compact] (`plong compact`): deduplicate alleles and proteins and build a pan-plasmid database (`PanPlasmids` `.bacz`).
+- [`Annotate`][plong.cli.Annotate] (`plong annotate`): annotate protein clusters or plasmid ORFs via the SeqHub gLM2 API (requires internet and `SEQHUB_TOKEN`) or offline `--db` homology liftover.
 - [`Compare`][plong.cli.Compare] (`plong compare`): align plasmid gene orders and compute pairwise comparisons (`PlasmidComparisons` `.bacz`).
 - [`Cluster`][plong.cli.Cluster] (`plong cluster`): partition plasmids into three-tier plasmid clusters (`PlasmidClusters` `.bacz`).
 - [`Search`][plong.cli.Search] (`plong search`): match query contigs against a `PanPlasmids` pan-plasmid database.
@@ -16,188 +17,37 @@ Exposes eleven subcommands on [`App.CLI`][plong.cli.App]:
 """
 
 import importlib
-import numbers
 import time
-import types
-from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Never, final
 
 import numpy as np
-from baclib.seq.alphabet import Alphabet
 from baclib.seq.assembly import Assembler, SeederAssembler
 from baclib.seq.gene import GeneFinder
-from baclib.seq.hashing import NtHash2
-from baclib.seq.kmers.seeds import MinimizerSeeder
 from clio.agent import AgentResult, StreamIO
 from clio.arg import Arg
 from clio.cli import Cli, PackageMeta
 from clio.color import Colors
 from clio.command import Command
-from clio.spinner import Spinner
 
+from plong._cli import _CliShared
+from plong.annotate import Annotator
 from plong.assemble import PlasmidAssembler
 from plong.cluster import Clusterer, PlasmidClusterFlags
 from plong.compact import Compactor
 from plong.compare import Comparator
 from plong.extract import Extractor
-from plong.io import Archive, StepEvent
+from plong.io import Archive
 from plong.pipeline import PlongPipeline
 from plong.prior import PriorBuilder
 from plong.search import Searcher
 from plong.tsv import PlongTsv
-
-
-@final
-class _LiveSpinner(Spinner):
-    r"""`Spinner` subclass that clears silently on clean exit when `persist_on_success` is `False` (`-V`)."""
-
-    __slots__ = ("_persist_on_success",)
-
-    def __init__(
-        self, message: str, *, agent_mode: bool | None = None, enabled: bool = True, persist_on_success: bool = True
-    ) -> None:
-        super().__init__(message, agent_mode=agent_mode, enabled=enabled)
-        self._persist_on_success = persist_on_success
-
-    def __exit__(
-        self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: types.TracebackType | None
-    ) -> None:
-        if not self._enabled or exc_type is not None or self._persist_on_success:
-            super().__exit__(exc_type, exc_val, exc_tb)
-            return
-        stream = self._resolve_stream()
-        try:
-            if self._interactive:
-                self._stop_event.set()
-                if self._thread is not None:
-                    self._thread.join(timeout=1.0)
-                    self._thread = None
-        finally:
-            if self._active_token is not None:
-                type(self)._ACTIVE.reset(self._active_token)
-                self._active_token = None
-            if self._interactive:
-                with self._lock:
-                    try:
-                        StreamIO.write(b"\r\033[2K\033[?25h", stream, end=b"")
-                    except OSError:
-                        pass
-
-
-@final
-class _CliShared:
-    r"""Shared CLI defaults and step-telemetry formatting helpers."""
-
-    DEFAULT_GENE_FINDER: ClassVar[GeneFinder] = GeneFinder()
-    DEFAULT_ASSEMBLER: ClassVar[Assembler] = Assembler(
-        k=55, min_count=4, min_base_qual=15, max_tip_len=150, max_bubble_len=250, min_depth=4.0
-    )
-    DEFAULT_MDBG: ClassVar[SeederAssembler] = SeederAssembler(
-        k=5,
-        seeder=MinimizerSeeder(alphabet=Alphabet.DNA, hasher=NtHash2, k=13, w=15, canonical=True),
-        min_count=2,
-        min_depth=2.0,
-        max_tip_len=5000,
-        max_bubble_len=5000,
-    )
-    TOPOLOGY_MAP: ClassVar[dict[str, bool | None]] = {"auto": None, "circular": True, "linear": False}
-    INTERLEAVED_MAP: ClassVar[dict[str, bool | Literal["auto"]]] = {"auto": "auto", "true": True, "false": False}
-
-    def __new__(cls, *args: Any, **kwargs: Any) -> Never:
-        raise TypeError("_CliShared is a static namespace and cannot be instantiated.")
-
-    @staticmethod
-    def resolve_read_inputs(cmd: Command, inputs: Sequence[Path], long_reads: Path | None) -> tuple[Path, ...]:
-        Archive.validate_single_stdin(inputs, long_reads)
-        if inputs:
-            return tuple(inputs)
-        if long_reads is not None:
-            return ()
-        cmd.guard_tty("stdin", "-", label="inputs")
-        return (Path("-"),)
-
-    @staticmethod
-    def emit_step(cli: Cli | None, ev: StepEvent, *, prefix: str | None = None) -> None:
-        if cli is None:
-            return
-
-        def _fmt() -> str:
-            label = f"{prefix} · {ev.step}" if prefix else ev.step
-            width = 22 if prefix else 18
-            dur = f"{ev.elapsed_s * 1000:7.1f} ms" if ev.elapsed_s < 1.0 else f"{ev.elapsed_s:8.2f} s"
-            metrics_str = ", ".join(
-                f"{k}={int(v):,}" if isinstance(v, numbers.Integral) and not isinstance(v, bool) else f"{k}={v}"
-                for k, v in ev.metrics.items()
-            )
-            suffix = f"  ({metrics_str})" if metrics_str else ""
-            return f"  {Colors.cyan(f'{label:<{width}}')} {dur}{suffix}"
-
-        cli.msg(_fmt)
-
-    @staticmethod
-    def save_archive(batch: Any, output: Path, on_prog: Callable[[str], None] | None, done_msg: str) -> int:
-        if on_prog is not None:
-            on_prog(f"saving · writing {output}...")
-        size_bytes = Archive.save_atomic(batch, output)
-        if on_prog is not None:
-            on_prog(done_msg)
-        return size_bytes
-
-    @staticmethod
-    def emit_box(cli: Cli | None, title: str, rows: Sequence[tuple[str, str]]) -> None:
-        if cli is not None:
-            width = max((len(k) for k, _ in rows), default=0)
-            cli.msg(lambda: Colors.box("\n".join(f"{k:<{width}} : {v}" for k, v in rows), title=title))
-
-    @classmethod
-    def finish_archive(
-        cls, cli: Cli | None, title: str, t0: float, summary: dict[str, Any], rows: Sequence[tuple[str, str]]
-    ) -> dict[str, Any]:
-        out = {**summary, "elapsed_s": Archive.active_elapsed_s(t0)}
-        disp_out = "stdout" if Archive.is_stdout(out["output"]) else out["output"]
-        cls.emit_box(
-            cli,
-            title,
-            [
-                *rows,
-                ("Archive", f"{disp_out} ({out['size_bytes']:,} bytes)"),
-                ("Elapsed", f"{out['elapsed_s']:.3f} s"),
-            ],
-        )
-        return out
-
-    @classmethod
-    @contextmanager
-    def live_status(
-        cls, cli: Cli | None, initial: str, *, output: Any = None, inputs: Any = None
-    ) -> Generator[Callable[[str], None] | None]:
-        Archive.reset_stdin_wait()
-        is_piped = Archive.has_stdout(output) or Archive.has_stdin(inputs)
-        if cli is None:
-            with StepEvent.listen(None):
-                yield None
-            return
-        use_spinner = (
-            not is_piped and not cli.agent_mode and not AgentResult.is_capturing() and StreamIO.is_tty("stderr")
-        )
-        prefix = initial.split(" · ", 1)[0] if is_piped else None
-        with _LiveSpinner(
-            initial, agent_mode=cli.agent_mode, enabled=use_spinner, persist_on_success=not cli.verbose
-        ) as sp:
-
-            def _on_step(ev: StepEvent) -> None:
-                sp.update(f"{ev.step} · complete")
-                cls.emit_step(cli, ev, prefix=prefix)
-
-            with StepEvent.listen(_on_step):
-                yield sp.update if use_spinner else None
+from plong.workflow import PlongWorkflow
 
 
 @final
 class Fetch(Command):
-    r"""Fetch filtered plasmid sequences from PLSDB 2025 as a `.bacz` `Seqs` stream or FASTA."""
+    r"""Fetch filtered plasmid sequences from PLSDB 2025 (with automatic NCBI `nuccore` failover) as `.bacz` or FASTA."""
 
     def __call__(
         self,
@@ -228,7 +78,7 @@ class Fetch(Command):
     ) -> dict[str, Any]:
         r"""Query PLSDB 2025 and stream filtered, topology-tagged plasmid sequences to `output`."""
         with _CliShared.live_status(self.cli, "fetch · querying PLSDB 2025...", output=output) as on_prog:
-            summary = PlongPipeline.fetch_plsdb(
+            summary = PlongWorkflow.fetch_plsdb(
                 output,
                 min_length=min_length,
                 max_length=max_length,
@@ -293,8 +143,12 @@ class Prior(Command):
     ) -> dict[str, Any]:
         r"""Compile orthologous-family synteny transitions and write [`PanPriors`][plong.prior.PanPriors] to `output`."""
         t0 = time.perf_counter()
-        pipe = PlongPipeline(
-            extractor=Extractor(gene_finder=gene_finder, circular=_CliShared.TOPOLOGY_MAP[topology], per_file=per_file)
+        wf = PlongWorkflow(
+            pipeline=PlongPipeline(
+                extractor=Extractor(
+                    gene_finder=gene_finder, circular=_CliShared.TOPOLOGY_MAP[topology], per_file=per_file
+                )
+            )
         )
         pb = PriorBuilder(
             min_similarity=min_similarity,
@@ -306,11 +160,12 @@ class Prior(Command):
         with _CliShared.live_status(
             self.cli, "prior · compiling pan-gene transitions...", output=output, inputs=inputs
         ) as on_prog:
-            priors = pipe.run_files(inputs, target="priors", prior_builder=pb, on_progress=on_prog)
+            priors = wf.run_files(inputs, target="priors", prior_builder=pb, on_progress=on_prog)
             done = f"Compiled {priors.num_families:,} families ({priors.num_transitions:,} transitions) -> {output}"
             size_bytes = _CliShared.save_archive(priors, output, on_prog, done)
         s = {
             "n_source_plasmids": priors.num_source_plasmids,
+            "max_source_plasmid_bp": priors.max_source_plasmid_bp,
             "n_families": priors.num_families,
             "n_transitions": priors.num_transitions,
             "n_communities": priors.num_communities,
@@ -360,11 +215,18 @@ class Assemble(Command):
         mode: Annotated[
             Literal["auto", "short", "long"], Arg(group="Assembly", help="Assembly regime (`auto`/`short`/`long`).")
         ] = "auto",
+        long_mode: Annotated[
+            Literal["auto", "mdbg", "olc"],
+            Arg(group="Assembly", help="Long-read graph engine (`auto`/`mdbg`/`olc`)."),
+        ] = "auto",
         hybrid_mode: Annotated[
             Literal["auto", "bridge", "long_first"],
             Arg(group="Assembly", help="Hybrid strategy (`bridge` or `long_first`)."),
         ] = "auto",
-        max_plasmid_bp: Annotated[int, Arg(group="Assembly", help="Maximum retained plasmid size in bp.")] = 350_000,
+        max_plasmid_bp: Annotated[
+            int | None,
+            Arg(group="Assembly", help="Maximum retained plasmid size in bp (auto-scaled from database)."),
+        ] = None,
         polisher_rounds: Annotated[int, Arg(group="Assembly", help="Short-read polishing rounds (0 disables).")] = 2,
         no_rescue: Annotated[
             bool, Arg(group="Assembly", help="Skip unmapped short-read rescue in long-first mode.")
@@ -379,6 +241,7 @@ class Assemble(Command):
             assembler=assembler,
             mdbg=mdbg,
             mode=mode,
+            long_mode=long_mode,
             hybrid_mode=hybrid_mode,
             max_plasmid_bp=max_plasmid_bp,
             polisher_rounds=polisher_rounds,
@@ -387,7 +250,7 @@ class Assemble(Command):
         with _CliShared.live_status(
             self.cli, "assemble · assembling plasmids...", output=output, inputs=(database, eff_inputs, long)
         ) as on_prog:
-            metrics = PlongPipeline.assemble_files(
+            metrics = PlongWorkflow.assemble_files(
                 database,
                 eff_inputs,
                 output,
@@ -426,7 +289,7 @@ class Extract(Command):
             Arg(
                 positional=True,
                 block_tty="stdin",
-                help="FASTA files/dirs, or `-` for stdin (`.gz`/`.bz2`/`.xz`/`.zst`).",
+                help="FASTA or `Seqs`/`Assemblies` `.bacz` (e.g. from `plong fetch`), or `-` for stdin.",
             ),
         ] = (Path("-"),),
         *,
@@ -449,8 +312,12 @@ class Extract(Command):
         if batch_size < 0:
             raise ValueError(f"batch_size must be >= 0, got {batch_size}.")
         t_start = time.perf_counter()
-        pipe = PlongPipeline(
-            extractor=Extractor(gene_finder=gene_finder, circular=_CliShared.TOPOLOGY_MAP[topology], per_file=per_file)
+        wf = PlongWorkflow(
+            pipeline=PlongPipeline(
+                extractor=Extractor(
+                    gene_finder=gene_finder, circular=_CliShared.TOPOLOGY_MAP[topology], per_file=per_file
+                )
+            )
         )
         with _CliShared.live_status(
             self.cli, "extract · ingesting plasmid FASTA inputs...", output=output, inputs=inputs
@@ -458,9 +325,9 @@ class Extract(Command):
             if batch_size > 0:
                 if on_prog is not None:
                     on_prog(f"extract · streaming chunks (batch_size={batch_size:,}) -> {output}...")
-                s = {**pipe.stream_extract_files(inputs, output, batch_size=batch_size), "output": str(output)}
+                s = {**wf.stream_extract_files(inputs, output, batch_size=batch_size), "output": str(output)}
             else:
-                plasmids = pipe.run_files(inputs, target="genomes")
+                plasmids = wf.run_files(inputs, target="genomes")
                 done = f"Extracted {len(plasmids):,} plasmids ({plasmids.total_nodes:,} ORFs) -> {output}"
                 size_bytes = _CliShared.save_archive(plasmids, output, on_prog, done)
                 n_p = len(plasmids)
@@ -532,20 +399,24 @@ class Compact(Command):
     ) -> dict[str, Any]:
         r"""Build or extend a [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database archive."""
         t_start = time.perf_counter()
-        pipe = PlongPipeline(
-            extractor=Extractor(gene_finder=gene_finder, circular=_CliShared.TOPOLOGY_MAP[topology], per_file=per_file),
-            compactor=Compactor(
-                min_aa_identity=min_aa_identity,
-                min_aa_coverage=min_aa_coverage,
-                max_homologs=max_homologs,
-                keyframe_similarity=keyframe_similarity,
-                on_duplicate=on_duplicate,
-            ),
+        wf = PlongWorkflow(
+            pipeline=PlongPipeline(
+                extractor=Extractor(
+                    gene_finder=gene_finder, circular=_CliShared.TOPOLOGY_MAP[topology], per_file=per_file
+                ),
+                compactor=Compactor(
+                    min_aa_identity=min_aa_identity,
+                    min_aa_coverage=min_aa_coverage,
+                    max_homologs=max_homologs,
+                    keyframe_similarity=keyframe_similarity,
+                    on_duplicate=on_duplicate,
+                ),
+            )
         )
         with _CliShared.live_status(
             self.cli, "compact · loading plasmid archives...", output=output, inputs=(inputs, base)
         ) as on_prog:
-            pan = pipe.run_files(inputs, target="pan", base=base, on_progress=on_prog)
+            pan = wf.run_files(inputs, target="pan", base=base, on_progress=on_prog)
             done = f"Compacted {len(pan):,} plasmids ({pan.num_proteins:,} proteins, {pan.num_alleles:,} alleles) -> {output}"
             size_bytes = _CliShared.save_archive(pan, output, on_prog, done)
         summary = {
@@ -627,7 +498,9 @@ class Compare(Command):
         with _CliShared.live_status(
             self.cli, "compare · aligning plasmid synteny graphs...", output=output, inputs=inputs
         ) as on_prog:
-            comparisons = PlongPipeline(comparator=comparator).run_files(inputs, target="comparisons", queries=queries)
+            comparisons = PlongWorkflow(pipeline=PlongPipeline(comparator=comparator)).run_files(
+                inputs, target="comparisons", queries=queries
+            )
             done = f"Compared {comparisons.num_plasmids:,} plasmids ({len(comparisons):,} pairs) -> {output}"
             size_bytes = _CliShared.save_archive(comparisons, output, on_prog, done)
         n_pairs = len(comparisons)
@@ -708,7 +581,7 @@ class Cluster(Command):
         with _CliShared.live_status(
             self.cli, "cluster · partitioning plasmid tiers...", output=output, inputs=inputs
         ) as on_prog:
-            clusters = PlongPipeline(clusterer=clusterer).run_files(inputs, target="clusters")
+            clusters = PlongWorkflow(pipeline=PlongPipeline(clusterer=clusterer)).run_files(inputs, target="clusters")
             done = f"Clustered {clusters.num_plasmids:,} plasmids into {len(clusters):,} communities -> {output}"
             size_bytes = _CliShared.save_archive(clusters, output, on_prog, done)
         flags, n_pl, n_comm = clusters.assignments.flags, clusters.num_plasmids, len(clusters)
@@ -825,7 +698,7 @@ class Search(Command):
             output=(output, dump_queries, append_db),
             inputs=(database, inputs),
         ) as on_prog:
-            metrics = PlongPipeline(extractor=extractor).search_files(
+            metrics = PlongWorkflow(pipeline=PlongPipeline(extractor=extractor)).search_files(
                 database,
                 inputs,
                 output,
@@ -1002,27 +875,119 @@ class Tsv(Command):
         na: Annotated[str, Arg(group="Formatting", help="Placeholder for missing or NaN values.")] = "NA",
     ) -> dict[str, Any]:
         r"""Detect the `.bacz` batch type and stream rows to a TSV file or stdout."""
-        if Archive.is_stdout(output):
+        is_out_std = Archive.is_stdout(output)
+        if is_out_std and (StreamIO.is_tty("stdout") or AgentResult.is_capturing()):
             return PlongTsv.export(
                 input, "-", table=table, columns=columns, header=not no_header, na_rep=na, float_precision=precision
             )
-        with _CliShared.live_status(self.cli, "tsv · exporting...", output=output, inputs=input) as on_prog:
+        eff_out: str | Path = "-" if is_out_std else output
+        with _CliShared.live_status(self.cli, "tsv · exporting...", output=eff_out, inputs=input) as on_prog:
             s = PlongTsv.export(
-                input, output, table=table, columns=columns, header=not no_header, na_rep=na, float_precision=precision
+                input, eff_out, table=table, columns=columns, header=not no_header, na_rep=na, float_precision=precision
             )
             if on_prog is not None:
                 on_prog(f"Exported {s['batch_type']}.{s['table']} ({s['bytes_written']:,} B) -> {output}")
+        disp_out = "stdout" if is_out_std else s["output"]
         _CliShared.emit_box(
             self.cli,
             "plong tsv",
             [
                 ("Input", str(s["input"])),
                 ("Table", f"{s['batch_type']}.{s['table']} ({len(s['columns'])} cols)"),
-                ("Output", f"{s['output']} ({s['bytes_written']:,} B)"),
+                ("Output", f"{disp_out} ({s['bytes_written']:,} B)"),
                 ("Elapsed", f"{s['elapsed_s']:.3f} s"),
             ],
         )
         return s
+
+
+@final
+class Annotate(Command):
+    r"""Annotate a `PanPlasmids` database via [SeqHub](https://seqhub.org/) gLM2 embeddings.
+
+    Requires an active internet connection and a SeqHub personal access token supplied via
+    `SEQHUB_TOKEN` / `SEQHUB_API_KEY` or `--api-key` (128 representative proteins per request).
+    Homologous proteins are collapsed by `--min-similarity` so only one representative per cluster
+    is queried and annotations are broadcast across every cluster member.
+    """
+
+    def __call__(
+        self,
+        input: Annotated[
+            Path,
+            Arg(
+                positional=True,
+                block_tty="stdin",
+                help="`PanPlasmids` `.bacz` database, or `-` for stdin.",
+            ),
+        ] = Path("-"),
+        *,
+        output: Annotated[
+            Path,
+            Arg(
+                short="-o", group="Outputs", help="`PanPlasmids` `.bacz` output, or `-` for stdout (ignored with `-i`)."
+            ),
+        ] = Path("-"),
+        in_place: Annotated[
+            bool,
+            Arg(
+                short="-i",
+                group="Outputs",
+                help="Atomically overwrite `input` `PanPlasmids` `.bacz` archive in place.",
+            ),
+        ] = False,
+        api_key: Annotated[
+            str | None,
+            Arg(group="SeqHub API", help="SeqHub API token (defaults to `SEQHUB_TOKEN` / `SEQHUB_API_KEY`)."),
+        ] = None,
+        min_similarity: Annotated[
+            float,
+            Arg(
+                group="SeqHub API",
+                help="BLOSUM62 similarity threshold in `(0, 1]` for homology cluster collapse.",
+            ),
+        ] = 0.80,
+        batch_size: Annotated[
+            int, Arg(group="SeqHub API", help="Representative proteins per SeqHub request (`1..128`).")
+        ] = 128,
+        max_concurrency: Annotated[int, Arg(group="SeqHub API", help="Maximum concurrent SeqHub HTTP requests.")] = 4,
+        overwrite: Annotated[
+            bool, Arg(group="SeqHub API", help="Re-annotate protein clusters that already carry annotations.")
+        ] = False,
+    ) -> dict[str, Any]:
+        r"""Annotate protein clusters in a `PanPlasmids` archive and write the result atomically."""
+        if not in_place and Archive.is_stdout(output):
+            self.guard_tty("stdout", "-", label="output")
+        t0 = time.perf_counter()
+        ann = Annotator(
+            api_key=api_key,
+            min_similarity=min_similarity,
+            batch_size=batch_size,
+            max_concurrency=max_concurrency,
+            overwrite=overwrite,
+        )
+        eff_out = input if in_place else output
+        with _CliShared.live_status(
+            self.cli, "annotate · annotating pan-plasmid proteins...", output=eff_out, inputs=input
+        ) as on_p:
+            s = PlongWorkflow.annotate_files(input, output, annotator=ann, in_place=in_place, on_progress=on_p)
+            if on_p is not None:
+                on_p(f"Annotated {s['n_annotated']:,}/{s['n_proteins']:,} proteins -> {s['output']}")
+        pct = (100.0 * s["n_annotated"] / s["n_proteins"]) if s["n_proteins"] > 0 else 0.0
+        return _CliShared.finish_archive(
+            self.cli,
+            "plong annotate",
+            t0,
+            s,
+            [
+                ("Plasmids", f"{s['n_plasmids']:,}"),
+                (
+                    "Proteins",
+                    f"{s['n_proteins']:,} unique ({s['n_clusters']:,} clusters, {s['n_queried']:,} queried)",
+                ),
+                ("Annotated", f"{s['n_annotated']:,} / {s['n_proteins']:,} ({pct:.1f}%)"),
+            ],
+        )
 
 
 @final
@@ -1031,7 +996,10 @@ class Info(Command):
 
     def __call__(self) -> dict[str, Any]:
         r"""Display and return resolved distribution metadata."""
-        return PackageMeta.emit("plong", summary="Python library and CLI tool for plasmid classification.")
+        return PackageMeta.emit(
+            "plong",
+            summary="Python library and CLI tool for plasmid fetching, assembly, classification, and clustering.",
+        )
 
 
 @final
@@ -1040,19 +1008,21 @@ class App:
 
     CLI: ClassVar[Cli] = Cli(
         prog="plong",
-        description="API-first Python library and CLI tool for plasmid assembly, classification, and clustering.",
-        commands=[Fetch, Prior, Assemble, Extract, Compact, Compare, Cluster, Search, Tsv, Viz, Info],
+        description="API-first Python library and CLI tool for plasmid fetching, assembly, classification, and clustering.",
+        commands=[Fetch, Prior, Assemble, Extract, Compact, Annotate, Compare, Cluster, Search, Tsv, Viz, Info],
         enable_agent_flags=True,
         examples=(
             "```bash\n"
-            "# Build a pan-plasmid database and compile a PanPriors synteny prior from PLSDB 2025\n"
+            "# Build and incrementally update a pan-plasmid database and PanPriors prior from PLSDB 2025\n"
             "plong fetch -s 573 | plong compact -o pan_573.bacz\n"
+            "plong fetch -s 573 --exclude pan_573.bacz | plong compact -b pan_573.bacz -o pan_573.bacz\n"
             "plong prior pan_573.bacz -o prior_573.bacz\n\n"
             "# Assemble plasmids guided by PanPriors and search against the pan-plasmid database\n"
             "plong assemble prior_573.bacz reads_R1.fq.gz reads_R2.fq.gz --long ont.fq.gz \\\n"
             "  | tee assemblies.bacz | plong search pan_573.bacz | plong tsv\n\n"
-            "# Cluster plasmids directly from FASTA into a TSV table or open an interactive graph\n"
-            "plong cluster plasmids.fna | plong tsv > clusters.tsv\n"
+            "# Cluster plasmids from plong fetch, local FASTA, or external FASTA streams (e.g. Entrez efetch)\n"
+            "plong fetch -s 573 | plong cluster | plong tsv > clusters.tsv\n"
+            "efetch -format fasta | plong extract -t circular | plong cluster | plong tsv > clusters.tsv\n"
             "```"
         ),
         sections={
@@ -1072,11 +1042,6 @@ class App:
         r"""Prevent instantiation of static CLI namespace."""
         raise TypeError(f"{cls.__name__} is a static CLI namespace and cannot be instantiated.")
 
-    @classmethod
-    def main(cls, argv: Sequence[str] | None = None) -> None:
-        r"""Execute the plong CLI entrypoint (uses `sys.argv[1:]` when `argv` is `None`)."""
-        cls.CLI.run(argv)
-
 
 if __name__ == "__main__":
-    App.main()
+    App.CLI()

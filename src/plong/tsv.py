@@ -1,6 +1,6 @@
 r"""Tab-separated (TSV) writers and auto-dispatch exporter for plong `.bacz` archives.
 
-Each plong result container has a matching [`TsvWriter`][baclib.io.tsv.TsvWriter] subclass backed
+Each plong result container has a matching `TabularWriter` subclass backed
 by baclib's parallel [Rust](https://www.rust-lang.org/) tabular formatter:
 
 - [`AssembliesTsvWriter`][plong.tsv.AssembliesTsvWriter]: assembly graphs
@@ -51,25 +51,27 @@ from pathlib import Path
 from typing import IO, Any, ClassVar, Literal, Never, final
 
 import numpy as np
-from baclib.io.tsv import TsvWriter
+from baclib.io.tabular import TabularWriter
 from baclib.seq.assembly import Assemblies, Assembly, ContigEdge, ContigNode
 from baclib.seq.genome import GeneNode, Genome, Genomes
 from baclib.struct import Batch, View
 from baclib.types import Types
 
+from plong._ann import _Annotations
 from plong.cluster import CommunityFlags, PlasmidCluster, PlasmidClusterFlags, PlasmidClusters
 from plong.compact import PanPlasmid, PanPlasmids
 from plong.compare import PlasmidComparison, PlasmidComparisonFlags, PlasmidComparisons
-from plong.io import Archive
+from plong.io import Archive, StepEvent
 from plong.prior import PanPriors, PanPriorsTsvWriter
 from plong.search import SearchHit, SearchHitFlags, SearchHits
 
 
-class _MultiTableTsvWriter[T: View[Any], B: Batch[Any]](TsvWriter[T, B]):
-    r"""Shared multi-table `TsvWriter` base validating `table` against `TABLES`."""
+class _MultiTableTsvWriter[T: View[Any], B: Batch[Any]](TabularWriter[T, B]):
+    r"""Shared multi-table `TabularWriter` base validating `table` against `TABLES`."""
 
     TABLES: ClassVar[dict[str, tuple[str, ...]]] = {}
     DEFAULT_TABLE: ClassVar[str] = ""
+    _ANNOTATED_TABLES: ClassVar[frozenset[str]] = frozenset()
 
     __slots__ = ("_table",)
 
@@ -103,22 +105,46 @@ class _MultiTableTsvWriter[T: View[Any], B: Batch[Any]](TsvWriter[T, B]):
         r"""Active table view name."""
         return self._table
 
+    def _has_annotations(self, batch: Any) -> bool:
+        del batch
+        return False
+
     def _default_columns(self, batch: Any = None) -> tuple[str, ...]:
-        return self.TABLES[self._table]
+        base = self.TABLES[self._table]
+        if self._table not in self._ANNOTATED_TABLES:
+            return base
+        if batch is None:
+            return ()
+        return (*base, *_Annotations.ANNOTATION_COLS) if self._has_annotations(batch) else base
+
+    def _validate_requested_columns(self, requested: tuple[str, ...], available: tuple[str, ...]) -> None:
+        eff_avail = (
+            (*self.TABLES[self._table], *_Annotations.ANNOTATION_COLS)
+            if self._table in self._ANNOTATED_TABLES
+            else available
+        )
+        super()._validate_requested_columns(requested, eff_avail)
 
 
 class PlasmidsTsvWriter(_MultiTableTsvWriter[Genome, Genomes]):
     r"""TSV writer for gene-order graph ([`Genomes`][baclib.seq.genome.Genomes]) archives supporting `plasmids` and `orfs` tables."""
 
     DEFAULT_TABLE: ClassVar[str] = "plasmids"
+    _ANNOTATED_TABLES: ClassVar[frozenset[str]] = frozenset({"orfs"})
     TABLES: ClassVar[dict[str, tuple[str, ...]]] = {
         "plasmids": ("plasmid", "length_bp", "gene_count", "is_circular"),
         "orfs": ("plasmid", "orf_id", "contig_index", "start", "end", "strand", "length_bp", "is_partial"),
     }
 
+    def _has_annotations(self, batch: Any) -> bool:
+        return (
+            isinstance(batch, Genomes)
+            and _Annotations.num_annotated(_Annotations.from_features(batch.active_features)) > 0
+        )
+
     def _extract_columns(self, batch: Genomes[Any], names: tuple[str, ...]) -> Mapping[str, Any]:
         if self._table == "orfs":
-            return self._extract_orfs(batch, names)
+            return self._extract_orfs(batch, names, na_rep=self._na_rep)
         return self._extract_plasmids(batch, names)
 
     @staticmethod
@@ -137,7 +163,7 @@ class PlasmidsTsvWriter(_MultiTableTsvWriter[Genome, Genomes]):
         return out
 
     @staticmethod
-    def _extract_orfs(batch: Genomes[Any], names: tuple[str, ...]) -> dict[str, Any]:
+    def _extract_orfs(batch: Genomes[Any], names: tuple[str, ...], *, na_rep: bytes = b"NA") -> dict[str, Any]:
         total_v = batch.total_nodes
         if total_v == 0:
             empty_map: dict[str, Any] = {
@@ -150,12 +176,14 @@ class PlasmidsTsvWriter(_MultiTableTsvWriter[Genome, Genomes]):
                 "length_bp": Types.EMPTY_I32,
                 "is_partial": Types.EMPTY_BOOL,
             }
-            return {name: empty_map[name] for name in names}
+            out = {n: empty_map[n] for n in names if n in empty_map}
+            out.update(_Annotations.extract_tsv_columns(_Annotations.empty_n(0), 0, names, na_rep=na_rep))
+            return out
 
         want = set(names)
         ivs = batch.active_intervals if want & {"start", "end", "strand", "length_bp"} else None
         has_ivs = ivs is not None and len(ivs) == total_v
-        out: dict[str, Any] = {}
+        out = {}
         for name in names:
             match name:
                 case "plasmid":
@@ -183,6 +211,13 @@ class PlasmidsTsvWriter(_MultiTableTsvWriter[Genome, Genomes]):
                     out[name] = ivs.lengths if (has_ivs and ivs is not None) else np.zeros(total_v, dtype=np.int32)
                 case "is_partial":
                     out[name] = GeneNode.IS_PARTIAL.extract_array(batch.active_node_types) != np.uint32(0)
+        if want & set(_Annotations.ANNOTATION_COLS):
+            anns = (
+                _Annotations.from_features(batch.active_features)
+                if len(batch.active_features) == total_v
+                else _Annotations.empty_n(0)
+            )
+            out.update(_Annotations.extract_tsv_columns(anns, total_v, names, na_rep=na_rep))
         return out
 
 
@@ -190,6 +225,7 @@ class PanPlasmidsTsvWriter(_MultiTableTsvWriter[PanPlasmid, PanPlasmids]):
     r"""TSV writer for pan-plasmid ([`PanPlasmids`][plong.compact.PanPlasmids]) archives (`plasmids` and `proteins` tables)."""
 
     DEFAULT_TABLE: ClassVar[str] = "plasmids"
+    _ANNOTATED_TABLES: ClassVar[frozenset[str]] = frozenset({"proteins"})
     TABLES: ClassVar[dict[str, tuple[str, ...]]] = {
         "plasmids": ("plasmid", "length_bp", "gene_count", "is_circular", "backbone_mass", "cargo_mass"),
         "proteins": (
@@ -203,9 +239,12 @@ class PanPlasmidsTsvWriter(_MultiTableTsvWriter[PanPlasmid, PanPlasmids]):
         ),
     }
 
+    def _has_annotations(self, batch: Any) -> bool:
+        return isinstance(batch, PanPlasmids) and _Annotations.num_annotated(batch.annotations) > 0
+
     def _extract_columns(self, batch: PanPlasmids[Any], names: tuple[str, ...]) -> Mapping[str, Any]:
         if self._table == "proteins":
-            return self._extract_proteins(batch, names)
+            return self._extract_proteins(batch, names, na_rep=self._na_rep)
         return self._extract_plasmids(batch, names)
 
     @staticmethod
@@ -235,7 +274,7 @@ class PanPlasmidsTsvWriter(_MultiTableTsvWriter[PanPlasmid, PanPlasmids]):
         return out
 
     @staticmethod
-    def _extract_proteins(batch: PanPlasmids[Any], names: tuple[str, ...]) -> dict[str, Any]:
+    def _extract_proteins(batch: PanPlasmids[Any], names: tuple[str, ...], *, na_rep: bytes = b"NA") -> dict[str, Any]:
         u = batch.num_proteins
         out: dict[str, Any] = {}
         for name in names:
@@ -268,15 +307,15 @@ class PanPlasmidsTsvWriter(_MultiTableTsvWriter[PanPlasmid, PanPlasmids]):
                     h = batch.homology
                     if u > 0 and h.nnz > 0 and h.n_rows > 0:
                         r_u = np.repeat(np.arange(h.n_rows, dtype=np.int32), np.diff(h.indptr))
-                        off_diag = r_u != h.indices
-                        counts = np.bincount(r_u[off_diag], minlength=u)[:u].astype(np.uint32)
+                        counts = np.bincount(r_u[r_u != h.indices], minlength=u)[:u].astype(np.uint32)
                         out[name] = counts
                     else:
                         out[name] = np.zeros(u, dtype=np.uint32)
+        out.update(_Annotations.extract_tsv_columns(batch.annotations, u, names, na_rep=na_rep))
         return out
 
 
-class ComparisonsTsvWriter(TsvWriter[PlasmidComparison, PlasmidComparisons]):
+class ComparisonsTsvWriter(TabularWriter[PlasmidComparison, PlasmidComparisons]):
     r"""TSV writer for pairwise [`PlasmidComparisons`][plong.compare.PlasmidComparisons] metrics.
 
     Attributes:
@@ -567,7 +606,7 @@ class ClustersTsvWriter(_MultiTableTsvWriter[PlasmidCluster, PlasmidClusters]):
         return out
 
 
-class SearchHitsTsvWriter(TsvWriter[SearchHit, SearchHits]):
+class SearchHitsTsvWriter(TabularWriter[SearchHit, SearchHits]):
     r"""TSV writer for [`SearchHits`][plong.search.SearchHits] query-vs-database results.
 
     Attributes:
@@ -719,11 +758,10 @@ class AssembliesTsvWriter(_MultiTableTsvWriter[Assembly, Assemblies]):
     def _extract_plasmids(cls, batch: Assemblies, names: tuple[str, ...]) -> dict[str, Any]:
         n = len(batch)
         pl_names = cls._plasmid_names(batch)
-        n0 = int(batch.node_offsets[0]) if n > 0 else 0
-        n1 = int(batch.node_offsets[-1]) if n > 0 else 0
+        n0, n1 = (int(batch.node_offsets[0]), int(batch.node_offsets[-1])) if n > 0 else (0, 0)
         u_lens = batch.contig_lengths[n0:n1] if n1 > n0 else Types.EMPTY_I32
         u_depths = batch.depths[n0:n1] if n1 > n0 else Types.EMPTY_F32
-        u_gc = batch.gc_contents if n1 > n0 else Types.EMPTY_F32
+        u_gc = batch.gc_contents() if n1 > n0 else Types.EMPTY_F32
         circ_u = batch.is_circular_nodes if n1 > n0 else Types.EMPTY_BOOL
         tip_u = (
             ContigNode.IS_TIP.extract_array(batch.active_node_types) != np.uint32(0) if n1 > n0 else Types.EMPTY_BOOL
@@ -739,10 +777,8 @@ class AssembliesTsvWriter(_MultiTableTsvWriter[Assembly, Assemblies]):
             if (n > 0 and len(batch.path_offsets) == n + 1)
             else np.zeros(n, dtype=np.int32)
         )
-        total_bp = np.zeros(n, dtype=np.int64)
-        mean_depth = np.zeros(n, dtype=np.float32)
-        gc_out = np.zeros(n, dtype=np.float32)
-        is_circ = np.zeros(n, dtype=np.bool_)
+        total_bp, mean_depth = np.zeros(n, dtype=np.int64), np.zeros(n, dtype=np.float32)
+        gc_out, is_circ = np.zeros(n, dtype=np.float32), np.zeros(n, dtype=np.bool_)
         for i in range(n):
             s, e = int(batch.node_offsets[i]) - n0, int(batch.node_offsets[i + 1]) - n0
             if e <= s:
@@ -755,68 +791,44 @@ class AssembliesTsvWriter(_MultiTableTsvWriter[Assembly, Assemblies]):
                 gc_out[i] = np.float32(np.sum(u_gc[s:e].astype(np.float64) * ls) / tot)
             cnt = e - s
             is_circ[i] = bool(circ_u[s]) if cnt == 1 else (not bool(np.any(tip_u[s:e])) and int(n_links[i]) >= cnt)
-        out: dict[str, Any] = {}
-        for name in names:
-            match name:
-                case "plasmid":
-                    out[name] = pl_names
-                case "sample":
-                    out[name] = [sample_b] * n
-                case "n_unitigs":
-                    out[name] = batch.node_lengths
-                case "n_links":
-                    out[name] = n_links
-                case "n_walks":
-                    out[name] = n_walks
-                case "total_bp":
-                    out[name] = total_bp
-                case "mean_depth":
-                    out[name] = mean_depth
-                case "gc":
-                    out[name] = gc_out
-                case "is_circular":
-                    out[name] = is_circ
-        return out
+        cols: dict[str, Any] = {
+            "plasmid": pl_names,
+            "sample": [sample_b] * n,
+            "n_unitigs": batch.node_lengths,
+            "n_links": n_links,
+            "n_walks": n_walks,
+            "total_bp": total_bp,
+            "mean_depth": mean_depth,
+            "gc": gc_out,
+            "is_circular": is_circ,
+        }
+        return {name: cols[name] for name in names if name in cols}
 
     @classmethod
     def _extract_unitigs(cls, batch: Assemblies, names: tuple[str, ...]) -> dict[str, Any]:
         n = len(batch)
-        n0 = int(batch.node_offsets[0]) if n > 0 else 0
-        n1 = int(batch.node_offsets[-1]) if n > 0 else 0
+        n0, n1 = (int(batch.node_offsets[0]), int(batch.node_offsets[-1])) if n > 0 else (0, 0)
         pl_names = np.array(cls._plasmid_names(batch), dtype="S") if n > 0 else Types.EMPTY_BYTES
         nt = batch.active_node_types if n1 > n0 else Types.EMPTY_U32
-        out: dict[str, Any] = {}
-        for name in names:
-            match name:
-                case "plasmid":
-                    out[name] = np.repeat(pl_names, batch.node_lengths.astype(np.intp)) if n > 0 else Types.EMPTY_BYTES
-                case "unitig":
-                    out[name] = batch.active_contigs.ids if n1 > n0 else Types.EMPTY_BYTES
-                case "length_bp":
-                    out[name] = batch.contig_lengths[n0:n1] if n1 > n0 else Types.EMPTY_I32
-                case "depth":
-                    out[name] = batch.depths[n0:n1] if n1 > n0 else Types.EMPTY_F32
-                case "kmer_count":
-                    out[name] = batch.kmer_counts[n0:n1] if n1 > n0 else Types.EMPTY_U32
-                case "gc":
-                    out[name] = batch.gc_contents if n1 > n0 else Types.EMPTY_F32
-                case "is_circular":
-                    out[name] = batch.is_circular_nodes if n1 > n0 else Types.EMPTY_BOOL
-                case "is_tip":
-                    out[name] = ContigNode.IS_TIP.extract_array(nt) != np.uint32(0)
-                case "is_branch":
-                    out[name] = ContigNode.IS_BRANCH.extract_array(nt) != np.uint32(0)
-        return out
+        cols: dict[str, Any] = {
+            "plasmid": np.repeat(pl_names, batch.node_lengths.astype(np.intp)) if n > 0 else Types.EMPTY_BYTES,
+            "unitig": batch.active_contigs.ids if n1 > n0 else Types.EMPTY_BYTES,
+            "length_bp": batch.contig_lengths[n0:n1] if n1 > n0 else Types.EMPTY_I32,
+            "depth": batch.depths[n0:n1] if n1 > n0 else Types.EMPTY_F32,
+            "kmer_count": batch.kmer_counts[n0:n1] if n1 > n0 else Types.EMPTY_U32,
+            "gc": batch.gc_contents() if n1 > n0 else Types.EMPTY_F32,
+            "is_circular": batch.is_circular_nodes if n1 > n0 else Types.EMPTY_BOOL,
+            "is_tip": ContigNode.IS_TIP.extract_array(nt) != np.uint32(0),
+            "is_branch": ContigNode.IS_BRANCH.extract_array(nt) != np.uint32(0),
+        }
+        return {name: cols[name] for name in names if name in cols}
 
     @classmethod
     def _extract_links(cls, batch: Assemblies, names: tuple[str, ...]) -> dict[str, Any]:
         n = len(batch)
-        n0 = int(batch.node_offsets[0]) if n > 0 else 0
-        n1 = int(batch.node_offsets[-1]) if n > 0 else 0
-        e0 = int(batch.edge_indptr[n0]) if n > 0 else 0
-        e1 = int(batch.edge_indptr[n1]) if n > 0 else 0
-        total_v = n1 - n0
-        n_e = e1 - e0
+        n0, n1 = (int(batch.node_offsets[0]), int(batch.node_offsets[-1])) if n > 0 else (0, 0)
+        e0, e1 = (int(batch.edge_indptr[n0]), int(batch.edge_indptr[n1])) if n > 0 else (0, 0)
+        total_v, n_e = n1 - n0, e1 - e0
         if n_e <= 0 or total_v <= 0:
             return {name: Types.EMPTY_BYTES for name in names}
         pl_names = np.array(cls._plasmid_names(batch), dtype="S")
@@ -826,24 +838,16 @@ class AssembliesTsvWriter(_MultiTableTsvWriter[Assembly, Assemblies]):
         ip = batch.edge_indptr[n0 : n1 + 1] - np.uint32(e0)
         src_l = np.repeat(np.arange(total_v, dtype=np.int32), np.diff(ip).astype(np.intp))
         tgt_l = (batch.edge_targets[e0:e1] - np.uint32(n0)).astype(np.int32, copy=False)
-        u_ids = batch.active_contigs.ids
-        et = batch.edge_types[e0:e1]
-        out: dict[str, Any] = {}
-        for name in names:
-            match name:
-                case "plasmid":
-                    out[name] = np.repeat(pl_names, e_counts)
-                case "source_unitig":
-                    out[name] = u_ids[src_l]
-                case "source_strand":
-                    out[name] = np.where(ContigEdge.SRC_REV.extract_array(et) != np.uint64(0), b"-", b"+")
-                case "target_unitig":
-                    out[name] = u_ids[tgt_l]
-                case "target_strand":
-                    out[name] = np.where(ContigEdge.TGT_REV.extract_array(et) != np.uint64(0), b"-", b"+")
-                case "cigar":
-                    out[name] = batch.edge_cigars[e0:e1].to_bytes_list()
-        return out
+        u_ids, et = batch.active_contigs.ids, batch.edge_types[e0:e1]
+        cols: dict[str, Any] = {
+            "plasmid": np.repeat(pl_names, e_counts),
+            "source_unitig": u_ids[src_l],
+            "source_strand": np.where(ContigEdge.SRC_REV.extract_array(et) != np.uint64(0), b"-", b"+"),
+            "target_unitig": u_ids[tgt_l],
+            "target_strand": np.where(ContigEdge.TGT_REV.extract_array(et) != np.uint64(0), b"-", b"+"),
+            "cigar": batch.edge_cigars[e0:e1].to_bytes_list(),
+        }
+        return {name: cols[name] for name in names if name in cols}
 
 
 @final
@@ -877,7 +881,7 @@ class PlongTsv:
         return tuple(parsed)
 
     @staticmethod
-    def writer_for(batch_cls: type[Any]) -> tuple[type[TsvWriter[Any, Any]], tuple[str, ...], str]:
+    def writer_for(batch_cls: type[Any]) -> tuple[type[TabularWriter[Any, Any]], tuple[str, ...], str]:
         r"""Resolve `(writer_cls, valid_tables, default_table)` for a plong or baclib `Batch` subclass."""
         if issubclass(batch_cls, Assemblies):
             return AssembliesTsvWriter, ("plasmids", "unitigs", "links"), "plasmids"
@@ -894,7 +898,7 @@ class PlongTsv:
         if issubclass(batch_cls, SearchHits):
             return SearchHitsTsvWriter, ("hits",), "hits"
         if issubclass(batch_cls, Batch):
-            return TsvWriter, ("default",), "default"
+            return TabularWriter, ("default",), "default"
         raise TypeError(f"Unsupported archive batch type for TSV export: {batch_cls.__name__}.")
 
     @classmethod
@@ -904,7 +908,7 @@ class PlongTsv:
     @classmethod
     def _resolve_columns_for_summary(
         cls,
-        writer_cls: type[TsvWriter[Any, Any]],
+        writer_cls: type[TabularWriter[Any, Any]],
         table: str,
         parsed_cols: tuple[str, ...] | None,
         sample_batch: Batch[Any] | None = None,
@@ -917,7 +921,7 @@ class PlongTsv:
         if writer_cls.COLUMNS:
             return list(writer_cls.COLUMNS)
         if sample_batch is not None:
-            return list(TsvWriter._discover_batch_columns(sample_batch))
+            return list(TabularWriter._discover_batch_columns(sample_batch))
         return []
 
     @classmethod
@@ -1054,20 +1058,23 @@ class PlongTsv:
 
             n_bytes = 0
             wrote_any = False
-            sample: Batch[Any] | None = None
-            need_sample = writer_cls is TsvWriter and parsed_cols is None
-            with writer_cls.from_file(eff_dest, compression=compression, **writer_kwargs) as writer:
+            in_pipe = Archive.is_stdin(source) or not isinstance(
+                source, (str, Path, bytes, bytearray, memoryview, Batch)
+            )
+            with (
+                writer_cls.from_file(eff_dest, compression=compression, **writer_kwargs) as writer,
+                StepEvent.progress("export", unit="rows", streaming_stdin=in_pipe) as bar,
+            ):
                 for chunk in rdr.iter_batches(batch_size=None):
-                    if need_sample and sample is None:
-                        sample = chunk[:1] if len(chunk) > 0 else chunk
                     wrote_any = True
                     n_bytes += writer.write(chunk)
+                    if bar.enabled:
+                        bar.update(advance=len(chunk))
                 if not wrote_any:
-                    empty_batch = rdr.load(limit=0)
-                    if need_sample:
-                        sample = empty_batch
-                    n_bytes += writer.write(empty_batch)
-            resolved_cols = cls._resolve_columns_for_summary(writer_cls, eff_table, parsed_cols, sample)
+                    n_bytes += writer.write(rdr.load(limit=0))
+                resolved_cols = list(
+                    writer.columns or cls._resolve_columns_for_summary(writer_cls, eff_table, parsed_cols)
+                )
 
         return {
             "input": input_label,

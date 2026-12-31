@@ -15,10 +15,10 @@ from plong.cli import App
 from plong.compact import Compactor, PanPlasmids
 from plong.compare import Comparator
 from plong.io import Archive, StepEvent
-from plong.pipeline import PlongPipeline
 from plong.search import Searcher, SearchHitFlags, SearchHits
 from plong.tables import GraphTables
 from plong.viz import Visualizer
+from plong.workflow import PlongWorkflow
 
 DATA_INCN_BACZ = Path(__file__).resolve().parent / "data" / "incn_smart.bacz"
 
@@ -215,7 +215,7 @@ class TestSearchEngine:
         new_db_path = tmp_path / "pan_extended.bacz"
         hits_out = tmp_path / "hits1.bacz"
 
-        m1 = PlongPipeline().search_files(
+        m1 = PlongWorkflow().search_files(
             db_path,
             q_path,
             hits_out,
@@ -232,7 +232,7 @@ class TestSearchEngine:
         assert isinstance(ext_pan, PanPlasmids)
         assert [bytes(nm) for nm in ext_pan.names.tolist()] == [b"db_A", b"db_B", b"db_C", b"q_full", b"q_frag"]
 
-        m2 = PlongPipeline().search_files(
+        m2 = PlongWorkflow().search_files(
             new_db_path,
             q_path,
             tmp_path / "hits2.bacz",
@@ -247,7 +247,7 @@ class TestSearchEngine:
         assert len(Archive.load(new_db_path)) == 5
 
         with pytest.raises(ValueError, match="Duplicate plasmid name"):
-            PlongPipeline().search_files(
+            PlongWorkflow().search_files(
                 new_db_path,
                 q_path,
                 tmp_path / "hits_err.bacz",
@@ -259,7 +259,7 @@ class TestSearchEngine:
         cmp_path = tmp_path / "comparisons.bacz"
         Comparator()(db_pan).save(cmp_path)
         with pytest.raises(TypeError, match="PanPlasmids"):
-            PlongPipeline().search_files(cmp_path, q_path, tmp_path / "bad.bacz", searcher=Searcher())
+            PlongWorkflow().search_files(cmp_path, q_path, tmp_path / "bad.bacz", searcher=Searcher())
 
     def test_cli_search_streaming_and_viz_integration(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         db_pan, q_genomes = _SynthBuilder.make_cohort()
@@ -271,14 +271,14 @@ class TestSearchEngine:
         db_pan.save(db_path)
         BatchStore.from_batch(q_path, q_genomes, row_group_size=2).close()
 
-        App.CLI.run(["search", str(db_path), str(q_path), "-o", str(stream_path), "--batch-size", "2", "--json"])
+        App.CLI(["search", str(db_path), str(q_path), "-o", str(stream_path), "--batch-size", "2", "--json"])
         st_payload = json.loads(capsys.readouterr().out)
         assert st_payload["ok"] is True
         assert st_payload["result"]["n_queries"] == 5
         assert st_payload["result"]["n_plasmid_matches"] == 2
         assert st_payload["result"]["n_mobile_only"] == 1
 
-        App.CLI.run(
+        App.CLI(
             [
                 "search",
                 str(db_path),

@@ -33,15 +33,15 @@ class TestPlongCli:
             App()
 
     def test_info_json(self, capsys: pytest.CaptureFixture[str]) -> None:
-        App.main(["info"])
+        App.CLI(["info"])
         assert "plong" in capsys.readouterr().out
 
         with pytest.raises(SystemExit) as ver_exc:
-            App.main(["--version"])
+            App.CLI(["--version"])
         assert ver_exc.value.code == 0
         assert "plong" in capsys.readouterr().out
 
-        App.main(["info", "--json"])
+        App.CLI(["info", "--json"])
         payload = json.loads(capsys.readouterr().out.strip())
         assert payload["ok"] is True
         assert payload["messages"] == []
@@ -53,12 +53,12 @@ class TestPlongCli:
         CliFixtureBuilder.write_sample_fasta(fa)
 
         with pytest.raises(SystemExit) as exc_info:
-            App.main(["extract", "--schema"])
+            App.CLI(["extract", "--schema"])
         assert exc_info.value.code == 0
         schema_out = json.loads(capsys.readouterr().out.strip())
         assert "parameters" in schema_out or "properties" in json.dumps(schema_out)
 
-        App.main(["extract", str(fa), "-o", str(out), "--topology", "circular", "--dry-run", "--json"])
+        App.CLI(["extract", str(fa), "-o", str(out), "--topology", "circular", "--dry-run", "--json"])
         dry = json.loads(capsys.readouterr().out.strip())
         assert dry["ok"] is True
         assert not out.exists()
@@ -74,7 +74,7 @@ class TestPlongCli:
         CliFixtureBuilder.write_sample_fasta(fa1)
 
         out_rec = tmp_path / "by_rec.bacz"
-        App.main(["extract", str(fa1), "-o", str(out_rec), "-t", "circular", "--json"])
+        App.CLI(["extract", str(fa1), "-o", str(out_rec), "-t", "circular", "--json"])
         env = json.loads(capsys.readouterr().out.strip())
         assert env["ok"] is True
         res = env["result"]
@@ -88,22 +88,20 @@ class TestPlongCli:
         assert loaded.total_nodes == 4
 
         out_file = tmp_path / "by_file.bacz"
-        App.main(["extract", str(in_dir), "-o", str(out_file), "--per-file", "--json"])
+        App.CLI(["extract", str(in_dir), "-o", str(out_file), "--per-file", "--json"])
         env_file = json.loads(capsys.readouterr().out.strip())
         assert env_file["ok"] is True
         assert env_file["result"]["n_plasmids"] == 1
         assert Genomes.load(out_file).names.tolist() == [b"bin_one"]
 
         out_meta = tmp_path / "meta.bacz"
-        App.main(["extract", str(fa1), "-o", str(out_meta), "-t", "circular", "--meta", "--json"])
+        App.CLI(["extract", str(fa1), "-o", str(out_meta), "-t", "circular", "--meta", "--json"])
         env_meta = json.loads(capsys.readouterr().out.strip())
         assert env_meta["ok"] is True
         assert Genomes.load(out_meta).total_nodes == 4
 
         out_stream = tmp_path / "stream.bacz"
-        App.main(
-            ["extract", str(fa1), "-o", str(out_stream), "-t", "circular", "--meta", "--batch-size", "1", "--json"]
-        )
+        App.CLI(["extract", str(fa1), "-o", str(out_stream), "-t", "circular", "--meta", "--batch-size", "1", "--json"])
         env_st = json.loads(capsys.readouterr().out.strip())
         assert env_st["ok"] is True
         assert env_st["result"]["n_plasmids"] == 2
@@ -117,7 +115,7 @@ class TestPlongCli:
         assert np.array_equal(st_g.seqs.seqs, mt_g.seqs.seqs)
 
         with pytest.raises(ValueError, match="requires --meta"):
-            App.main(["extract", str(fa1), "-o", str(tmp_path / "bad_stream.bacz"), "--batch-size", "1"])
+            App.CLI(["extract", str(fa1), "-o", str(tmp_path / "bad_stream.bacz"), "--batch-size", "1"])
         capsys.readouterr()
 
     def test_compact_schema_dry_run_and_incremental(
@@ -128,23 +126,23 @@ class TestPlongCli:
         fa1 = tmp_path / "cohort1.fna"
         CliFixtureBuilder.write_sample_fasta(fa1)
         g_bacz = tmp_path / "genomes.bacz"
-        App.main(["extract", str(fa1), "-o", str(g_bacz), "-t", "circular", "--json"])
+        App.CLI(["extract", str(fa1), "-o", str(g_bacz), "-t", "circular", "--json"])
         capsys.readouterr()
 
         with pytest.raises(SystemExit) as exc_info:
-            App.main(["compact", "--schema"])
+            App.CLI(["compact", "--schema"])
         assert exc_info.value.code == 0
         schema_out = json.loads(capsys.readouterr().out.strip())
         assert "parameters" in schema_out or "properties" in json.dumps(schema_out)
 
         dry_out = tmp_path / "dry.bacz"
-        App.main(["compact", str(g_bacz), "-o", str(dry_out), "--dry-run", "--json"])
+        App.CLI(["compact", str(g_bacz), "-o", str(dry_out), "--dry-run", "--json"])
         dry = json.loads(capsys.readouterr().out.strip())
         assert dry["ok"] is True
         assert not dry_out.exists()
 
         pan_from_bacz = tmp_path / "pan_from_bacz.bacz"
-        App.main(["compact", str(g_bacz), "-o", str(pan_from_bacz), "--json"])
+        App.CLI(["compact", str(g_bacz), "-o", str(pan_from_bacz), "--json"])
         env_b = json.loads(capsys.readouterr().out.strip())
         assert env_b["ok"] is True
         assert env_b["result"]["n_plasmids"] == 2
@@ -153,7 +151,7 @@ class TestPlongCli:
         assert pan_from_bacz.is_file()
 
         pan_from_fa = tmp_path / "pan_from_fa.bacz"
-        App.main(["compact", str(fa1), "-o", str(pan_from_fa), "-t", "circular", "--json"])
+        App.CLI(["compact", str(fa1), "-o", str(pan_from_fa), "-t", "circular", "--json"])
         env_f = json.loads(capsys.readouterr().out.strip())
         assert env_f["ok"] is True
         assert PanPlasmids.load(pan_from_fa) == PanPlasmids.load(pan_from_bacz)
@@ -162,7 +160,7 @@ class TestPlongCli:
         seq = CliFixtureBuilder._SPACER + CliFixtureBuilder._SD + CliFixtureBuilder._ORF_A + CliFixtureBuilder._SPACER
         fa2.write_bytes(b">plasmid_2\n" + seq + b"\n>plasmid_3\n" + seq + b"\n")
         pan_inc = tmp_path / "pan_inc.bacz"
-        App.main(
+        App.CLI(
             [
                 "compact",
                 str(fa2),
@@ -191,25 +189,25 @@ class TestPlongCli:
         CliFixtureBuilder.write_sample_fasta(fa)
         g_bacz = tmp_path / "genomes.bacz"
         pan_bacz = tmp_path / "pan.bacz"
-        App.main(["extract", str(fa), "-o", str(g_bacz), "-t", "circular", "--json"])
-        App.main(["compact", str(g_bacz), "-o", str(pan_bacz), "--json"])
+        App.CLI(["extract", str(fa), "-o", str(g_bacz), "-t", "circular", "--json"])
+        App.CLI(["compact", str(g_bacz), "-o", str(pan_bacz), "--json"])
         capsys.readouterr()
 
         with pytest.raises(SystemExit) as exc_info:
-            App.main(["viz", "--schema"])
+            App.CLI(["viz", "--schema"])
         assert exc_info.value.code == 0
         schema_out = json.loads(capsys.readouterr().out.strip())
         assert "parameters" in schema_out or "properties" in json.dumps(schema_out)
 
         dry_html = tmp_path / "dry.html"
-        App.main(["viz", str(g_bacz), "-o", str(dry_html), "--no-open", "--dry-run", "--json"])
+        App.CLI(["viz", str(g_bacz), "-o", str(dry_html), "--no-open", "--dry-run", "--json"])
         dry = json.loads(capsys.readouterr().out.strip())
         assert dry["ok"] is True
         assert not dry_html.exists()
 
         g_html = tmp_path / "genomes.html"
         pq_dir = tmp_path / "parquet"
-        App.main(["viz", str(g_bacz), "-o", str(g_html), "--parquet-dir", str(pq_dir), "--no-open", "--json"])
+        App.CLI(["viz", str(g_bacz), "-o", str(g_html), "--parquet-dir", str(pq_dir), "--no-open", "--json"])
         env1 = json.loads(capsys.readouterr().out.strip())
         assert env1["ok"] is True
         res1 = env1["result"]
@@ -221,7 +219,7 @@ class TestPlongCli:
         assert (pq_dir / "genomes_links.parquet").is_file()
 
         pan_html = tmp_path / "pan.html"
-        App.main(["viz", str(pan_bacz), "-o", str(pan_html), "--no-open", "--json"])
+        App.CLI(["viz", str(pan_bacz), "-o", str(pan_html), "--no-open", "--json"])
         env2 = json.loads(capsys.readouterr().out.strip())
         assert env2["ok"] is True
         res2 = env2["result"]
@@ -235,23 +233,23 @@ class TestPlongCli:
         fa = tmp_path / "cohort.fna"
         CliFixtureBuilder.write_sample_fasta(fa)
         pan_bacz = tmp_path / "pan.bacz"
-        App.main(["compact", str(fa), "-o", str(pan_bacz), "-t", "circular", "--json"])
+        App.CLI(["compact", str(fa), "-o", str(pan_bacz), "-t", "circular", "--json"])
         capsys.readouterr()
 
         with pytest.raises(SystemExit) as exc_info:
-            App.main(["compare", "--schema"])
+            App.CLI(["compare", "--schema"])
         assert exc_info.value.code == 0
         schema_out = json.loads(capsys.readouterr().out.strip())
         assert "parameters" in schema_out or "properties" in json.dumps(schema_out)
 
         dry_bacz = tmp_path / "dry_cmp.bacz"
-        App.main(["compare", str(pan_bacz), "-o", str(dry_bacz), "--dry-run", "--json"])
+        App.CLI(["compare", str(pan_bacz), "-o", str(dry_bacz), "--dry-run", "--json"])
         dry = json.loads(capsys.readouterr().out.strip())
         assert dry["ok"] is True
         assert not dry_bacz.exists()
 
         cmp_bacz = tmp_path / "comparisons.bacz"
-        App.main(["compare", str(pan_bacz), "-o", str(cmp_bacz), "--json"])
+        App.CLI(["compare", str(pan_bacz), "-o", str(cmp_bacz), "--json"])
         env = json.loads(capsys.readouterr().out.strip())
         assert env["ok"] is True
         res = env["result"]
@@ -264,14 +262,14 @@ class TestPlongCli:
         assert loaded[0].decomp.backbone_sim == pytest.approx(1.0, abs=1e-4)
 
         cmp_q = tmp_path / "comparisons_noaln.bacz"
-        App.main(["compare", str(pan_bacz), "-o", str(cmp_q), "-q", "plasmid_1", "--no-alignments", "--json"])
+        App.CLI(["compare", str(pan_bacz), "-o", str(cmp_q), "-q", "plasmid_1", "--no-alignments", "--json"])
         env_q = json.loads(capsys.readouterr().out.strip())
         assert env_q["ok"] is True
         assert env_q["result"]["n_pairs"] == 1
         assert env_q["result"]["stored_alignments"] == 0
 
         cmp_html = tmp_path / "comparisons.html"
-        App.main(["viz", str(cmp_bacz), "-o", str(cmp_html), "--no-open", "--json"])
+        App.CLI(["viz", str(cmp_bacz), "-o", str(cmp_html), "--no-open", "--json"])
         env_v = json.loads(capsys.readouterr().out.strip())
         assert env_v["ok"] is True
         assert env_v["result"]["detected_kind"] == "comparisons"
@@ -280,7 +278,7 @@ class TestPlongCli:
         assert cmp_html.is_file()
 
         cl_bacz = tmp_path / "clusters.bacz"
-        App.main(["cluster", str(cmp_bacz), "-o", str(cl_bacz), "--json"])
+        App.CLI(["cluster", str(cmp_bacz), "-o", str(cl_bacz), "--json"])
         env_c = json.loads(capsys.readouterr().out.strip())
         assert env_c["ok"] is True
         assert env_c["result"]["n_plasmids"] == 2
@@ -290,7 +288,7 @@ class TestPlongCli:
         assert env_c["result"]["n_hubs"] == 0
         assert len(PlasmidClusters.load(cl_bacz)) == 1
 
-        App.main(
+        App.CLI(
             [
                 "cluster",
                 str(cmp_bacz),
@@ -306,7 +304,7 @@ class TestPlongCli:
         assert env_dry4["ok"] is True
 
         cl_html = tmp_path / "clusters.html"
-        App.main(["viz", str(cl_bacz), "-o", str(cl_html), "--no-open", "--json"])
+        App.CLI(["viz", str(cl_bacz), "-o", str(cl_html), "--no-open", "--json"])
         env_v4 = json.loads(capsys.readouterr().out.strip())
         assert env_v4["ok"] is True
         assert env_v4["result"]["detected_kind"] == "clusters"

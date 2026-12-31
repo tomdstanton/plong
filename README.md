@@ -44,8 +44,11 @@ uv pip install 'plong[all]'
 Every command reads from stdin and writes compact binary [`.bacz`](https://tomdstanton.github.io/baclib/reference/baclib/io/bacz/) streams to stdout when piped (refusing to dump binary output to an interactive terminal if `-o` is omitted). Downstream commands automatically run upstream steps when given raw [FASTA](https://en.wikipedia.org/wiki/FASTA_format), `Seqs`, or `Assemblies` inputs.
 
 ```bash
-# Build a pan-plasmid database and compile a precomputed pan-gene synteny prior from PLSDB
+# Fetch filtered plasmids from PLSDB (with automatic NCBI nuccore failover) into a pan-plasmid DB and synteny prior
 plong fetch -s 573 | plong compact -o pan_573.bacz
+plong fetch -s 573 --exclude pan_573.bacz | plong compact -b pan_573.bacz -o pan_573.bacz
+# Optional: annotate 1 representative per homology cluster via SeqHub gLM2 (requires internet & SEQHUB_TOKEN)
+plong annotate pan_573.bacz -i
 plong prior pan_573.bacz -o prior_573.bacz
 
 # Assemble plasmids guided by PanPriors and screen against the pan-plasmid database
@@ -58,7 +61,15 @@ plong assemble prior_573.bacz sample_R1.fq.gz sample_R2.fq.gz --long ont.fq.gz \
 plong cluster plasmids.fna | plong tsv > clusters.tsv
 plong compact plasmids.fna | plong viz
 
-# Stream sequences from NCBI Entrez efetch through the clustering pipeline while saving checkpoints
+# Stream plasmids from plong fetch through the clustering pipeline while saving checkpoints
+plong fetch -s 573 \
+  | plong extract | tee genomes.bacz \
+  | plong compact | tee pan.bacz \
+  | plong compare \
+  | plong cluster \
+  | plong tsv -c plasmid,community_id,subtype_id,outbreak_id
+
+# Arbitrary external FASTA streams (e.g. NCBI Entrez efetch) pipe through the exact same commands
 efetch -format fasta \
   | plong extract -t circular | tee genomes.bacz \
   | plong compact             | tee pan.bacz \
@@ -70,7 +81,8 @@ efetch -format fasta \
 To inspect or keep intermediate files on disk, pass explicit `-o` paths at each step:
 
 ```bash
-plong extract plasmids.fna -t circular -o genomes.bacz
+plong fetch -s 573 -o plasmids.bacz
+plong extract plasmids.bacz -o genomes.bacz   # or: plong extract plasmids.fna -t circular -o genomes.bacz
 plong compact genomes.bacz -o pan.bacz
 plong prior pan.bacz -o priors.bacz
 plong compare pan.bacz -o comparisons.bacz
@@ -85,11 +97,13 @@ plong viz pan.bacz
 Every CLI subcommand wraps the same immutable [baclib](https://tomdstanton.github.io/baclib/) pipeline classes in [plong](https://tomdstanton.github.io/plong/reference/):
 
 ```python
-from plong.pipeline import PlongPipeline
+from plong.workflow import PlongWorkflow
+
+# Fetch filtered PLSDB / NCBI nuccore plasmids to disk (equivalent to `plong fetch`)
+PlongWorkflow.fetch_plsdb("plasmids.bacz", species=("573",))
 
 # Run the clustering pipeline from FASTA or any upstream .bacz archive
-pipe = PlongPipeline()
-clusters = pipe.run_files("plasmids.fna")
+clusters = PlongWorkflow().run_files("plasmids.bacz")
 
 print(
     f"{clusters.num_plasmids} plasmids -> "
@@ -121,18 +135,20 @@ plong is built as composable `.bacz` tools anchored around a shared **pan-plasmi
 
 ### Database & pan-gene synteny priors (`fetch`, `extract`, `compact`, `prior`)
 
-- **Reference retrieval (`plong fetch`):** queries [PLSDB](https://ccb-microbe.cs.uni-saarland.de/plsdb2025/) directly via baclib's `PlsdbClient`, filtering by length (2–350 kbp by default, capturing 250–350 kbp IncHI1B/IncHI2 cointegrates while dropping >500 kbp / >1 Mbp misannotated chromosomal chunks), topology (circular by default), and optional NCBI TaxID or species filters. It stamps exact topology tags onto sequence headers, supports incremental updates via `--exclude existing.bacz`, and streams `Seqs` `.bacz` chunks directly into `plong compact` or compressed FASTA.
+- **Reference retrieval (`plong fetch`):** queries [PLSDB](https://ccb-microbe.cs.uni-saarland.de/plsdb2025/) directly via baclib's `PlsdbClient` (automatically failing over sequence downloads to NCBI `nuccore` via `NcbiNuccoreClient` when PLSDB's asynchronous FASTA job endpoint is unavailable), filtering by length (2–350 kbp by default; raise `--max-length` or pass `--max-length 0` for >350 kbp megaplasmid families), topology (circular by default), and optional NCBI TaxID or species filters. It stamps exact topology tags onto sequence headers, supports incremental updates via `--exclude existing.bacz`, and streams `Seqs` `.bacz` chunks directly into `plong compact` or compressed FASTA.
 - **Circular-aware gene-order graphs (`plong extract`):** calls [open reading frames](https://en.wikipedia.org/wiki/Open_reading_frame) (ORFs) using baclib's [Prodigal](https://github.com/hyattpd/Prodigal)-based gene caller, training shared models across 5% GC-content bands and scanning records in parallel into `Genomes` (`genomes.bacz`). On circular replicons, both ORF prediction and gene-to-gene adjacency wrap seamlessly across the sequence boundary so arbitrary FASTA cut points never split boundary genes. Assembly graphs (`Assemblies` and `.gfa`) project ORFs directly across unitig overlap [CIGARs](https://en.wikipedia.org/wiki/Sequence_alignment#Representations).
 - **Pan-plasmid database (`plong compact`):** rather than locking genes into rigid all-or-nothing orthogroups, `plong compact` compiles gene-order graphs into a shared `PanPlasmids` database (`pan.bacz`) with:
   - **Continuous protein homology:** identical coding DNA sequences and identical proteins are stored once across the cohort. Homologous proteins are connected in a sparse [BLOSUM62](https://en.wikipedia.org/wiki/BLOSUM) similarity matrix (down to 35% amino-acid identity over 70% alignment span by default), so borderline homologs are never severed by a hard clustering boundary and synonymous DNA drift never obscures related backbones.
   - **Lossless codon-level compression:** similar DNA alleles of a gene are stored as codon-by-codon deltas against shared keyframes, preserving every synonymous and non-synonymous nucleotide change for SNP and [dN/dS](https://en.wikipedia.org/wiki/Ka/Ks_ratio) calculations.
   - **Automatic backbone vs. cargo weighting:** without any external insertion-sequence database, plong scores each protein's **neighbor consistency** across the cohort—how often it sits between homologous left and right neighbors and how many copies appear per plasmid. Single-copy operational backbone genes (rep, par, tra) score near 1.0, while multi-copy mobile elements (IS26, recombinases, jumping resistance cassettes) drop toward 0.0.
-- **Pan-gene synteny priors (`plong prior`):** compiles a `PanPlasmids` database into a compact `PanPriors` archive (`priors.bacz`) scaled to full PLSDB cohorts (50,000+ plasmids). Orthologous proteins are collapsed via Leiden CPM (`min_similarity = 0.80`), and a parallel Rust kernel (`pl_prior_build_transitions`) walks $h = 1 \dots 6$ hops across every replicon to precompute directional $5'/3'$ pole Shannon entropies, empirical-Bayes pole specificities, collinear and inverted log-odds scores, physical gap distributions, and pan-community co-membership weights.
+- **Pan-gene synteny priors (`plong prior`):** compiles a `PanPlasmids` database into a compact `PanPriors` archive (`priors.bacz`) scaled to full PLSDB cohorts (50,000+ plasmids). Orthologous proteins are collapsed via Leiden CPM (`min_similarity = 0.80`), compressed coding alleles (`CodonDeltas`) are embedded directly for indel-only consensus polishing, any `PanPlasmids` functional annotations lift over automatically at zero network cost, and a parallel Rust kernel (`pl_prior_build_transitions`) walks $h = 1 \dots 6$ hops across every replicon to precompute directional $5'/3'$ pole Shannon entropies, empirical-Bayes pole specificities, collinear and inverted log-odds scores, physical gap distributions, and pan-community co-membership weights.
+- **Protein functional annotation (`plong annotate`):** queries [SeqHub](https://seqhub.org/)'s gLM2 protein language model API via baclib's `SeqHubClient` (`Tool[PanPlasmids, PanPlasmids]`, requiring internet access and `SEQHUB_TOKEN` / `SEQHUB_API_KEY`) in 128-protein batches. Homologous proteins in `PanPlasmids` are clustered first (`--min-similarity 0.80`) so only **one representative protein per cluster** is sent to SeqHub and annotations are broadcast across all cluster members while skipping already-annotated clusters. Once `PanPlasmids` is annotated, `plong prior`, `plong assemble`, `plong extract`, `plong tsv`, and `plong viz` carry annotations forward automatically offline, surfacing functional descriptions, clickable Swiss-Prot links, scores, and `% identity` across gene views and TSV tables.
 
 ### Pan-guided plasmid assembly & contig screening (`assemble`, `search`)
 
-`plong assemble <database.bacz> [inputs...]` recovers plasmids from paired or interleaved short reads, long reads, hybrid short + long reads, or pre-built [GFA](https://gfa-spec.github.io/GFA-spec/) graphs into assembly graph archives (`Assemblies`, `assemblies.bacz`), accepting either `PanPriors` or `PanPlasmids` directly:
+`plong assemble <database.bacz> [inputs...]` recovers plasmids from paired or interleaved short reads, long reads, hybrid short + long reads, or pre-built [GFA](https://gfa-spec.github.io/GFA-spec/) graphs into assembly graph archives (`Assemblies`, `assemblies.bacz`), accepting either `PanPriors` or `PanPlasmids` directly and auto-scaling its maximum retained plasmid size from the reference database (`--max-plasmid-bp` overrides explicitly):
 
+- **Long-read graph engines & columnar consensus:** dispatches long reads explicitly (`--long-mode auto|mdbg|olc`) from empirical read-to-read sequence error—minimizer de Bruijn (`mdbg`) for accurate long reads and Rust overlap-layout-consensus (`olc`, `pl_assemble_olc_layout`) for noisy long reads, followed by competitive read recruitment and columnar `ConsensusCaller` read + indels-only coding-allele polishing (preserving read-driven SNPs).
 - **Joint Rust physical-end solver:** fuses multi-hop `PanPriors` synteny across terminal ORFs, pan-community affinity, cDBG repeat-corridor paths (`pl_assemble_corridor_paths`), paired-end and split long-read pole links (`pl_assemble_read_pole_links`), and coverage/GC continuity into capacitated matching (`pl_assemble_solve_stitching`) with chimera-safe tie-margin gating.
 - **Exact DNA contraction & `0M` dropout scaffolding:** contracts confident cDBG repeat corridors, long-read spans, and local dovetail / $k=19$ tip micro-assemblies in parallel Rust (`pl_assemble_contract_walks`), detaches chromosomal arms across shared IS26/Tn3 bridges, partitions co-resident plasmids by pan-community affinity, and links unclosed syntenic dropouts inside the same plasmid `Assembly` via `0M` `ContigEdge` scaffolds and `Walks`.
 

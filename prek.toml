@@ -5,6 +5,6 @@ hooks = [
   { id = "ruff-check", name = "ruff check", entry = "uv run --no-sync ruff check --fix", language = "system", types = ["python"], require_serial = true },
   { id = "ty-check", name = "ty check", entry = "uv run --no-sync ty check src tests scripts benchmarks", language = "system", types = ["python"], pass_filenames = false },
   { id = "rust-fmt", name = "cargo fmt", entry = "just rust-fmt", language = "system", types = ["rust"], pass_filenames = false, require_serial = true },
-  { id = "rust-lint", name = "cargo qlint", entry = "just rust-lint", language = "system", types = ["rust"], pass_filenames = false, require_serial = true },
+  { id = "rust-lint", name = "cargo qlint", entry = "just rust-lint", language = "system", files = "^(rust/|rust-toolchain\\.toml|\\.cargo/)", pass_filenames = false, require_serial = true },
   { id = "arch-check", name = "architecture check", entry = "just arch", language = "system", pass_filenames = false },
 ]

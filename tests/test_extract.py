@@ -13,6 +13,7 @@ from baclib.seq.models import Seqs
 from plong.extract import Extractor, Plasmid, Plasmids
 from plong.io import Archive, StepEvent
 from plong.pipeline import PlongPipeline
+from plong.workflow import PlongWorkflow
 
 DATA_SEQUENCES = Path(__file__).resolve().parent / "data" / "sequences.fasta"
 
@@ -135,12 +136,16 @@ class TestExtractorTopologyAndGrouping:
         with gzip.open(in_dir / "bin_beta.fasta.gz", "wb") as gz_fh:
             gz_fh.write(b">closed_1 [topology=circular]\n" + c3 + b"\n")
 
-        by_record = PlongPipeline(extractor=Extractor(per_file=False)).run_files(in_dir, target="genomes")
+        by_record = PlongWorkflow(pipeline=PlongPipeline(extractor=Extractor(per_file=False))).run_files(
+            in_dir, target="genomes"
+        )
         assert len(by_record) == 3
         assert by_record.names.tolist() == [b"ctg1", b"ctg2", b"closed_1"]
         assert by_record.circular.tolist() == [False, False, True]
 
-        by_file = PlongPipeline(extractor=Extractor(per_file=True)).run_files(in_dir, target="genomes")
+        by_file = PlongWorkflow(pipeline=PlongPipeline(extractor=Extractor(per_file=True))).run_files(
+            in_dir, target="genomes"
+        )
         assert len(by_file) == 2
         assert by_file.names.tolist() == [b"bin_alpha", b"bin_beta"]
         assert by_file.circular.tolist() == [False, True]
@@ -198,7 +203,7 @@ class TestExtractorTopologyAndGrouping:
             Archive.read_fasta(tmp_path / "does_not_exist.fna")
 
         bad_input: Any = bad
-        with pytest.raises(TypeError, match="baclib Seqs batch"):
+        with pytest.raises(TypeError, match="baclib Seqs or Assemblies batch"):
             Extractor()(bad_input)
 
         assert not Extractor().is_streamable

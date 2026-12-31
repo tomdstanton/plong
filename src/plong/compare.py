@@ -984,7 +984,7 @@ class Comparator(Tool[PanPlasmids, PlasmidComparisons]):
             min_gain=self.min_gain,
             node_weight=self.node_weight,
             edge_weight=self.edge_weight,
-            use_edge_weights=False,
+            weighted=False,
             ignore_zero_labels=False,
         )
         matchings = faq(

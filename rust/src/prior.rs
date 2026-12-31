@@ -1,6 +1,7 @@
 //! Parallel multi-hop pan-gene synteny transition and directional pole-entropy builder.
 
 use std::collections::HashMap;
+use std::ops::{BitAnd, BitOr, BitOrAssign};
 
 use crate::soa::buf::{PlBuf, PlIntervalsView, slice_or_empty};
 use crate::soa::pool::parallel_fold_reduce;
@@ -33,9 +34,7 @@ pub struct PlPriorBuildResult {
     pub entropy_3p: PlBuf,
     pub specificity_5p: PlBuf,
     pub specificity_3p: PlBuf,
-    pub src_ends: PlBuf,
-    pub target_families: PlBuf,
-    pub target_ends: PlBuf,
+    pub edges: PlBuf,
     pub collinear_scores: PlBuf,
     pub inverted_scores: PlBuf,
     pub mean_gaps_bp: PlBuf,
@@ -52,9 +51,7 @@ impl PlPriorBuildResult {
             entropy_3p: PlBuf::empty::<f32>(),
             specificity_5p: PlBuf::empty::<f32>(),
             specificity_3p: PlBuf::empty::<f32>(),
-            src_ends: PlBuf::empty::<u8>(),
-            target_families: PlBuf::empty::<u32>(),
-            target_ends: PlBuf::empty::<u8>(),
+            edges: PlBuf::empty::<u32>(),
             collinear_scores: PlBuf::empty::<f32>(),
             inverted_scores: PlBuf::empty::<f32>(),
             mean_gaps_bp: PlBuf::empty::<f32>(),
@@ -62,6 +59,79 @@ impl PlPriorBuildResult {
             offsets: PlBuf::empty::<i32>(),
             lengths: PlBuf::empty::<i32>(),
         }
+    }
+}
+
+/// 32-bit packed prior transition word matching `plong.prior.PriorEdge`:
+/// `TARGET_FAMILY[0..30]`, `SRC_3P[30]`, `TGT_3P[31]`.
+#[repr(transparent)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct PriorEdge(pub u32);
+
+impl PriorEdge {
+    pub const TARGET_FAMILY_MASK: u32 = 0x3FFF_FFFF;
+    pub const SRC_3P_BIT: u32 = 1 << 30;
+    pub const TGT_3P_BIT: u32 = 1 << 31;
+
+    #[inline]
+    pub const fn pack(target_family: u32, src_3p: u8, tgt_3p: u8) -> Self {
+        let mut word = target_family & Self::TARGET_FAMILY_MASK;
+        if (src_3p & 1) != 0 {
+            word |= Self::SRC_3P_BIT;
+        }
+        if (tgt_3p & 1) != 0 {
+            word |= Self::TGT_3P_BIT;
+        }
+        Self(word)
+    }
+
+    #[inline]
+    pub const fn target_family(self) -> u32 {
+        self.0 & Self::TARGET_FAMILY_MASK
+    }
+
+    #[inline]
+    pub const fn src_3p(self) -> u8 {
+        ((self.0 & Self::SRC_3P_BIT) != 0) as u8
+    }
+
+    #[inline]
+    pub const fn tgt_3p(self) -> u8 {
+        ((self.0 & Self::TGT_3P_BIT) != 0) as u8
+    }
+}
+
+impl BitOr for PriorEdge {
+    type Output = Self;
+
+    #[inline]
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl BitOr<u32> for PriorEdge {
+    type Output = Self;
+
+    #[inline]
+    fn bitor(self, rhs: u32) -> Self {
+        Self(self.0 | rhs)
+    }
+}
+
+impl BitOrAssign<u32> for PriorEdge {
+    #[inline]
+    fn bitor_assign(&mut self, rhs: u32) {
+        self.0 |= rhs;
+    }
+}
+
+impl BitAnd<u32> for PriorEdge {
+    type Output = u32;
+
+    #[inline]
+    fn bitand(self, rhs: u32) -> u32 {
+        self.0 & rhs
     }
 }
 
@@ -315,9 +385,7 @@ fn build_transitions_core(
     }
 
     let eps = 1e-9f64;
-    let mut src_ends_out: Vec<u8> = Vec::new();
-    let mut tgt_fams_out: Vec<u32> = Vec::new();
-    let mut tgt_ends_out: Vec<u8> = Vec::new();
+    let mut edges_out: Vec<u32> = Vec::new();
     let mut col_scores_out: Vec<f32> = Vec::new();
     let mut inv_scores_out: Vec<f32> = Vec::new();
     let mut mean_gaps_out: Vec<f32> = Vec::new();
@@ -326,7 +394,7 @@ fn build_transitions_core(
     let mut lengths = vec![0i32; n_families];
 
     for f in 0..n_families {
-        offsets[f] = src_ends_out.len() as i32;
+        offsets[f] = edges_out.len() as i32;
         for e in 0..2u8 {
             let p = 2 * f + (e as usize);
             let out_tot = pole_out_all[p];
@@ -374,16 +442,14 @@ fn build_transitions_core(
             });
             cands.truncate(max_keep);
             for &(_, tf, te, sc, si, mg, sg) in &cands {
-                src_ends_out.push(e);
-                tgt_fams_out.push(tf);
-                tgt_ends_out.push(te);
+                edges_out.push(PriorEdge::pack(tf, e, te).0);
                 col_scores_out.push(sc);
                 inv_scores_out.push(si);
                 mean_gaps_out.push(mg);
                 std_gaps_out.push(sg);
             }
         }
-        lengths[f] = (src_ends_out.len() as i32) - offsets[f];
+        lengths[f] = (edges_out.len() as i32) - offsets[f];
     }
 
     PlPriorBuildResult {
@@ -391,9 +457,7 @@ fn build_transitions_core(
         entropy_3p: PlBuf::from_vec(entropy_3p),
         specificity_5p: PlBuf::from_vec(specificity_5p),
         specificity_3p: PlBuf::from_vec(specificity_3p),
-        src_ends: PlBuf::from_vec(src_ends_out),
-        target_families: PlBuf::from_vec(tgt_fams_out),
-        target_ends: PlBuf::from_vec(tgt_ends_out),
+        edges: PlBuf::from_vec(edges_out),
         collinear_scores: PlBuf::from_vec(col_scores_out),
         inverted_scores: PlBuf::from_vec(inv_scores_out),
         mean_gaps_bp: PlBuf::from_vec(mean_gaps_out),
@@ -518,9 +582,7 @@ mod tests {
         let e3: Vec<f32> = unsafe { take_vec(res.entropy_3p) };
         let s5: Vec<f32> = unsafe { take_vec(res.specificity_5p) };
         let s3: Vec<f32> = unsafe { take_vec(res.specificity_3p) };
-        let se: Vec<u8> = unsafe { take_vec(res.src_ends) };
-        let tf: Vec<u32> = unsafe { take_vec(res.target_families) };
-        let te: Vec<u8> = unsafe { take_vec(res.target_ends) };
+        let edges: Vec<u32> = unsafe { take_vec(res.edges) };
         let cs: Vec<f32> = unsafe { take_vec(res.collinear_scores) };
         let inv_s: Vec<f32> = unsafe { take_vec(res.inverted_scores) };
         let mg: Vec<f32> = unsafe { take_vec(res.mean_gaps_bp) };
@@ -537,10 +599,22 @@ mod tests {
         let o3 = offs[3] as usize;
         let l3 = lens[3] as usize;
         let wrap_idx = (o3..o3 + l3)
-            .find(|&k| se[k] == 1 && tf[k] == 0 && te[k] == 0)
+            .find(|&k| {
+                let edge = PriorEdge(edges[k]);
+                edge.src_3p() == 1 && edge.target_family() == 0 && edge.tgt_3p() == 0
+            })
             .expect("missing circular wrap 3(3') -> 0(5')");
         assert!(cs[wrap_idx] > 0.0);
         assert!(inv_s[wrap_idx] > 0.0 && inv_s[wrap_idx] < cs[wrap_idx]);
         assert!((mg[wrap_idx] - 200.0).abs() < 1.0);
+
+        let mut e = PriorEdge(5);
+        e |= PriorEdge::SRC_3P_BIT;
+        assert_eq!(e & PriorEdge::TARGET_FAMILY_MASK, 5);
+        assert_eq!(e | PriorEdge::TGT_3P_BIT, PriorEdge::pack(5, 1, 1));
+        assert_eq!(
+            e | PriorEdge(PriorEdge::TGT_3P_BIT),
+            PriorEdge::pack(5, 1, 1)
+        );
     }
 }

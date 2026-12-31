@@ -5,17 +5,21 @@ from pathlib import Path
 import pytest
 from baclib.io.store import BatchStore
 from baclib.pipeline import BoundTool, ChainPipeline, Pipeline, Tool
+from baclib.seq.assembly import Assemblies
 from baclib.seq.gene import GeneFinder
 from baclib.seq.genome import Genomes
 from baclib.seq.models import Seqs
+from baclib.seq.reads.models import Reads
 
+from plong.assemble import PlasmidAssembler
 from plong.cluster import Clusterer, PlasmidClusters
 from plong.compact import Compactor, PanPlasmids
 from plong.compare import Comparator, PlasmidComparisons
 from plong.extract import Extractor
-from plong.io import Archive
+from plong.io import Archive, ReadIngestor
 from plong.pipeline import PlongPipeline
 from plong.search import Searcher, SearchHitFlags, SearchHits
+from plong.workflow import PlongWorkflow
 
 
 class _PipelineFixtures:
@@ -63,7 +67,7 @@ class TestPlongPipelines:
             comparator=Comparator(min_prefilter_sim=0.0, min_gain=0.0),
         )
         assert isinstance(pipe, Pipeline) and isinstance(pipe, Tool)
-        assert PlongPipeline.input_type is Seqs
+        assert PlongPipeline.input_type == (Seqs | Assemblies)
         assert PlongPipeline.output_type is PlasmidClusters
         assert len(pipe.tools) == 4
         assert not pipe.is_streamable
@@ -73,11 +77,13 @@ class TestPlongPipelines:
         assert clusters.num_plasmids == 3
         assert clusters.assignments.community_ids[0] == clusters.assignments.community_ids[1]
 
-        # Declarative pipeline matches explicit `|` ChainPipeline
+        # Declarative pipeline matches explicit `|` ChainPipeline and accepts Assemblies directly
         chain = pipe.extractor | pipe.compactor | pipe.comparator | pipe.clusterer
         assert isinstance(chain, ChainPipeline)
-        assert chain.in_type is Seqs and chain.out_type is PlasmidClusters
+        assert chain.input_type == (Seqs | Assemblies) and chain.output_type is PlasmidClusters
         assert chain(seqs) == clusters
+        raw_asm = Assemblies.concat([Assemblies.from_seqs(seqs[i : i + 1], circular=[True]) for i in range(len(seqs))])
+        assert pipe(raw_asm).num_plasmids == 3
 
         # Partial helpers
         pan = pipe.to_pan()(seqs)
@@ -101,7 +107,7 @@ class TestPlongPipelines:
         base_pan = (ext_meta | Compactor())(seqs[:2])
         bound_inc = Compactor().bind_targets(base_pan)
         assert isinstance(bound_inc, BoundTool)
-        assert bound_inc.in_type is Genomes and bound_inc.out_type is PanPlasmids
+        assert bound_inc.input_type is Genomes and bound_inc.output_type is PanPlasmids
         inc_pipe = ext_meta | bound_inc
         ext_pan = inc_pipe(seqs[2:])
         assert len(ext_pan) == 3
@@ -110,8 +116,24 @@ class TestPlongPipelines:
         # Self-contained .bacz search model: Extractor(meta=True) | Searcher().bind_targets(base_pan)
         search_pipe = ext_meta | Searcher(min_prefilter_sim=0.0, min_gain=0.0).bind_targets(base_pan)
         assert isinstance(search_pipe, ChainPipeline)
-        assert search_pipe.in_type is Seqs and search_pipe.out_type is SearchHits
+        assert search_pipe.input_type == (Seqs | Assemblies) and search_pipe.output_type is SearchHits
         assert search_pipe.is_streamable
+
+        # PlasmidAssembler.bind_targets returns a standard BoundTool composable with `|` and `.save()`
+        bound_asm = PlasmidAssembler(min_plasmid_bp=1_000, max_plasmid_bp=10_000, sample=b"p").bind_targets(base_pan)
+        assert isinstance(bound_asm, BoundTool) and bound_asm.input_type == (Reads | Assemblies)
+        asm_search_pipe = bound_asm | search_pipe
+        assert isinstance(asm_search_pipe, ChainPipeline)
+        assert asm_search_pipe.input_type == (Reads | Assemblies) and asm_search_pipe.output_type is SearchHits
+        asm_hits = asm_search_pipe(Assemblies.from_seqs(seqs[:1], circular=[True]))
+        assert isinstance(asm_hits, SearchHits) and len(asm_hits.plasmid_query_indices) == 1
+        asm_model_p = tmp_path / "asm_search_pipe.bacz"
+        asm_search_pipe.save(asm_model_p)
+        assert Pipeline.load(asm_model_p) == asm_search_pipe
+
+        # ReadIngestor subclasses Struct and round-trips through .bacz bytes
+        ing = ReadIngestor(batch_size=1024, interleaved=False)
+        assert ReadIngestor.from_bytes(ing.to_bytes()) == ing
 
         expected_hits = search_pipe(seqs)
         assert isinstance(expected_hits, SearchHits)
@@ -154,25 +176,27 @@ class TestPlongPipelines:
         fa_path.write_bytes(
             b"".join(b">" + bytes(seqs[i].id) + b"\n" + bytes(seqs[i].seq) + b"\n" for i in range(len(seqs)))
         )
-        pipe = PlongPipeline(
-            extractor=Extractor(circular=True),
-            comparator=Comparator(min_prefilter_sim=0.0, min_gain=0.0),
+        wf = PlongWorkflow(
+            pipeline=PlongPipeline(
+                extractor=Extractor(circular=True),
+                comparator=Comparator(min_prefilter_sim=0.0, min_gain=0.0),
+            )
         )
 
-        s1 = pipe.run_files(fa_path, target="genomes")
-        s2 = pipe.run_files(fa_path, target="pan")
-        s3 = pipe.run_files(fa_path, target="comparisons")
-        s4 = pipe.run_files(fa_path, target="clusters")
+        s1 = wf.run_files(fa_path, target="genomes")
+        s2 = wf.run_files(fa_path, target="pan")
+        s3 = wf.run_files(fa_path, target="comparisons")
+        s4 = wf.run_files(fa_path, target="clusters")
 
         p1, p2, p3 = tmp_path / "s1.bacz", tmp_path / "s2.bacz", tmp_path / "s3.bacz"
         s1.save(p1)
         s2.save(p2)
         s3.save(p3)
 
-        assert pipe.run_files(p1, target="pan") == s2
-        assert pipe.run_files(p2, target="comparisons") == s3
-        assert pipe.run_files(p2, target="clusters") == s4
-        assert pipe.run_files(p3, target="clusters") == s4
+        assert wf.run_files(p1, target="pan") == s2
+        assert wf.run_files(p2, target="comparisons") == s3
+        assert wf.run_files(p2, target="clusters") == s4
+        assert wf.run_files(p3, target="clusters") == s4
 
         with pytest.raises(TypeError, match="PlasmidComparisons"):
-            pipe.run_files(p3, target="pan")
+            wf.run_files(p3, target="pan")

@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from baclib.client.seqhub import ProteinAnnotations
 from baclib.interval import Intervals
 from baclib.seq.models import Seqs
 from baclib.seq.orf import Orfs
@@ -92,6 +93,21 @@ class BrowserVizFixture:
         )
         pan = Compactor()(genomes)
         mid_prot = int(pan.active_protein_ids[1])
+        ann_items: list[dict[str, Any]] = [
+            (
+                {
+                    "id": "P14565",
+                    "description": "DNA relaxase TraI",
+                    "score": 0.94,
+                    "percentIdentity": 88.5,
+                    "queryCoverage": 96.0,
+                }
+                if i == mid_prot
+                else {"id": "", "description": "", "score": float("nan")}
+            )
+            for i in range(pan.num_proteins)
+        ]
+        pan = pan.replace(annotations=ProteinAnnotations.from_dicts(ann_items, query_ids=pan.proteins.ids))
         aa_str = bytes(pan.proteins[mid_prot].seq).decode("ascii")
         dna_str = dna_mid.decode("ascii")
         return pan, aa_str, dna_str
@@ -270,6 +286,13 @@ class TestPlongVizPlaywright:
             page.mouse.click(cx, cy)
             aa_btn.wait_for(state="visible", timeout=10_000)
             dna_btn.wait_for(state="visible", timeout=10_000)
+            ann_card = page.locator(".point-info-panel .plong-ann-card")
+            ann_card.wait_for(state="visible", timeout=10_000)
+            assert "DNA relaxase TraI" in (ann_card.text_content() or "")
+            assert (
+                page.locator(".point-info-panel a.plong-uniprot-badge").get_attribute("href")
+                == "https://www.uniprot.org/uniprotkb/P14565"
+            )
 
             aa_btn.click()
             assert page.evaluate("() => navigator.clipboard.readText()") == expected_aa

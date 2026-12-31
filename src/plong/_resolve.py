@@ -1,5 +1,6 @@
 r"""Internal graph-resolution, read-linking, micro-assembly, and Rust contraction helpers for `plong.assemble`."""
 
+import heapq
 from collections import defaultdict
 from typing import Any, ClassVar, Never, final
 
@@ -129,10 +130,11 @@ class _GraphResolver:
         if bool(np.any(large_chr)):
             sel = large_chr
         else:
-            low_bb = (bb_dens < 0.10) & (u_depths > 0.0)
+            low_bb = (bb_dens < 0.12) & (u_depths > 0.0)
             if not bool(np.any(low_bb)) or int(np.sum(u_lens[low_bb], dtype=np.int64)) < int(max_plasmid_bp):
                 return 0.0, 0.0
-            sel = low_bb
+            long_low = low_bb & (u_lens >= 10_000)
+            sel = long_low if int(np.sum(u_lens[long_low], dtype=np.int64)) >= int(max_plasmid_bp) else low_bb
         sel_l = u_lens[sel].astype(np.float64)
         sel_d = u_depths[sel].astype(np.float64)
         sel_g = u_gc[sel].astype(np.float64)
@@ -208,7 +210,14 @@ class _GraphResolver:
             if (min_db_plasmids > 1 and priors.num_source_plasmids >= cls.MIN_DB_SIZE_CORROBORATE)
             else np.ones(n_fam, dtype=np.bool_)
         )
-        fam_cons = np.where(ok_fam, priors.conservation.astype(np.float64), 0.0)
+        raw_cons = np.where(ok_fam, priors.conservation.astype(np.float64), 0.0)
+        if priors.num_source_plasmids >= cls.MIN_DB_SIZE_CORROBORATE:
+            p_cnt = priors.plasmid_counts.astype(np.float64)
+            tau_prev = max(float(min_db_plasmids), 0.005 * float(priors.num_source_plasmids))
+            prev_w = p_cnt / (p_cnt + tau_prev)
+        else:
+            prev_w = np.ones(n_fam, dtype=np.float64)
+        fam_cons = raw_cons * prev_w
         merged_prots, ap_ids, _ = prots.deduplicate(base=priors.proteins)
         u_total = len(merged_prots)
         u_novel = u_total - n_fam
@@ -240,7 +249,7 @@ class _GraphResolver:
                     if not bool(np.any(valid_m)):
                         continue
                     row_idx, row_v = row_idx[valid_m], vals[rs:re][valid_m]
-                    k_best = int(np.argmax(row_v * np.maximum(fam_cons[row_idx], 0.10)))
+                    k_best = int(np.argmax(row_v * np.maximum(raw_cons[row_idx], 0.10)))
                     best_sim[n_fam + r] = float(row_v[k_best])
                     best_bb[n_fam + r] = float(row_v[k_best] * fam_cons[row_idx[k_best]])
                     best_fam[n_fam + r] = int(row_idx[k_best])
@@ -270,7 +279,7 @@ class _GraphResolver:
         for gi in np.flatnonzero(is_hit).tolist():
             u, fid, sim_v = int(c_idx[gi]), int(g_fid[gi]), float(g_sim[gi])
             unitig_orfs[u].append((int(starts[gi]), int(ends[gi]), int(strands[gi]), fid, sim_v))
-            w_g = float(g_bp[gi]) * sim_v * max(float(fam_cons[fid]), 0.15)
+            w_g = float(g_bp[gi]) * sim_v * max(float(raw_cons[fid]), 0.15)
             for slot in range(cw):
                 cid = int(p_cids[fid, slot])
                 if cid >= 0:
@@ -339,15 +348,26 @@ class _GraphResolver:
 
         is_chr_anchor = (u_lens > max_plasmid_bp) & (bb_dens < 0.15)
         is_branch = (ContigNode.IS_BRANCH.extract_array(graph.node_types) != np.uint32(0)) | (deg_5 > 1) | (deg_3 > 1)
-        is_mobile_bridge = (
-            (u_lens <= cls.MAX_REPEAT_BRIDGE_BP)
-            & is_branch
-            & (
-                (bb_dens < 0.15)
-                | ((hom_bp > 0.0) & (bb_bp < 0.45 * hom_bp))
-                | ((d_chr > 0.0) & (u_depths >= np.float32(1.5 * d_chr)))
+        pos_d = u_depths > 0.0
+        d_ref = d_chr if d_chr > 0.0 else (float(np.median(u_depths[pos_d])) if bool(np.any(pos_d)) else 0.0)
+        has_cov = d_ref > 0.0 and bool(np.any(u_depths >= np.float32(1.30 * d_ref)))
+        if has_cov:
+            is_mobile_bridge = (
+                (u_lens <= cls.MAX_REPEAT_BRIDGE_BP)
+                & is_branch
+                & (u_depths >= np.float32(1.30 * d_ref))
+                & (
+                    (bb_dens < 0.25)
+                    | ((hom_bp > 0.0) & (bb_bp < 0.55 * hom_bp))
+                    | (u_depths >= np.float32(1.50 * d_ref))
+                )
             )
-        )
+        else:
+            is_mobile_bridge = (
+                (u_lens <= cls.MAX_REPEAT_BRIDGE_BP)
+                & is_branch
+                & ((bb_dens < 0.15) | ((hom_bp > 0.0) & (bb_bp < 0.45 * hom_bp)))
+            )
 
         raw_comp_bp = np.zeros(n_v, dtype=np.int64)
         raw_comp_bb = np.zeros(n_v, dtype=np.int32)
@@ -355,30 +375,46 @@ class _GraphResolver:
             raw_comp_bp[rc_arr] = int(np.sum(u_lens[rc_arr], dtype=np.int64))
             raw_comp_bb[rc_arr] = int(np.sum(bb_genes[rc_arr], dtype=np.int32))
 
-        is_chr_arm = is_chr_anchor.copy()
-        for comp_arr in cls.connected_components(undir, skip=is_mobile_bridge):
+        is_chr_seed = is_chr_anchor.copy()
+        plasmid_like = (u_lens >= 500) & (bb_dens >= 0.22)
+        cut_br = is_mobile_bridge | plasmid_like | ((u_lens < 2_000) & is_branch)
+        for comp_arr in cls.connected_components(undir, skip=cut_br):
             c_bp = int(np.sum(u_lens[comp_arr], dtype=np.int64))
             c_bb = float(np.sum(bb_bp[comp_arr])) / max(float(c_bp), 1.0)
-            c_hom = float(np.sum(hom_bp[comp_arr])) / max(float(c_bp), 1.0)
-            c_bb_g = int(np.sum(bb_genes[comp_arr]))
             oversized_mixed = int(raw_comp_bp[comp_arr[0]]) > max_plasmid_bp and int(raw_comp_bb[comp_arr[0]]) > 0
             c_d = float(np.sum(u_depths[comp_arr].astype(np.float64) * u_lens[comp_arr])) / max(float(c_bp), 1.0)
             c_g = float(np.sum(u_gc[comp_arr].astype(np.float64) * u_lens[comp_arr])) / max(float(c_bp), 1.0)
-            chr_flank_arm = (
+            chr_flank = (
                 d_chr > 0.0
                 and gc_chr > 0.0
+                and oversized_mixed
                 and c_bp >= 15_000
-                and c_bb_g == 0
-                and c_hom < 0.02
-                and int(raw_comp_bb[comp_arr[0]]) >= 2
-                and (0.70 * d_chr <= c_d <= 1.35 * d_chr)
-                and abs(c_g - gc_chr) <= 0.035
+                and c_bb < 0.18
+                and (0.60 * d_chr <= c_d <= 1.45 * d_chr)
+                and abs(c_g - gc_chr) <= 0.04
             )
-            if (
+            if c_bb < 0.18 and (
                 bool(np.any(is_chr_anchor[comp_arr]))
-                or (c_bp > max_plasmid_bp and c_bb < 0.10)
-                or (oversized_mixed and c_bb_g == 0 and c_bb < 0.05)
-                or chr_flank_arm
+                or (c_bp > max_plasmid_bp and c_bb < 0.15)
+                or (oversized_mixed and c_bp >= 3_500 and c_bb < 0.10)
+                or chr_flank
+            ):
+                is_chr_seed[comp_arr] = True
+
+        is_chr_arm = is_chr_seed.copy()
+        for comp_arr in cls.connected_components(undir, skip=is_mobile_bridge | plasmid_like):
+            if bool(np.all(is_chr_seed[comp_arr])):
+                continue
+            c_bp = int(np.sum(u_lens[comp_arr], dtype=np.int64))
+            c_bb = float(np.sum(bb_bp[comp_arr])) / max(float(c_bp), 1.0)
+            c_set = set(comp_arr.tolist())
+            nbrs = {nb for u in c_set for nb in undir[u]} - c_set
+            oversized_mixed = int(raw_comp_bp[comp_arr[0]]) > max_plasmid_bp and int(raw_comp_bb[comp_arr[0]]) > 0
+            if c_bb < 0.18 and (
+                (bool(nbrs) and all(bool(is_chr_seed[nb]) for nb in nbrs))
+                or (
+                    oversized_mixed and c_bb < 0.10 and c_bp >= 3_500 and not any(bool(plasmid_like[nb]) for nb in nbrs)
+                )
             ):
                 is_chr_arm[comp_arr] = True
         return is_chr_arm, is_mobile_bridge, is_branch, np.maximum(deg_5, deg_3), d_chr, gc_chr
@@ -391,6 +427,9 @@ class _GraphResolver:
         is_anchor: Types.BoolArray,
         short_reads: Reads,
         *,
+        ip: Types.UInt32Array | None = None,
+        tg: Types.UInt32Array | None = None,
+        et: Types.UInt32Array | None = None,
         max_bp: int = 25_000_000,
     ) -> tuple[Types.UInt32Array, Types.UInt32Array, Types.UInt32Array, Types.Float32Array, dict[int, list[int]]]:
         r"""Competitively map capped short reads onto `act_ctgs`, extract PE physical-end links, and index tip reads."""
@@ -410,9 +449,10 @@ class _GraphResolver:
         else:
             sr = short_reads
 
-        idx = MapIndexer(seeder=MinimizerSeeder(alphabet=Alphabet.DNA, hasher=NtHash2, k=17, w=7, canonical=True))(
-            act_ctgs
-        )
+        k_map, w_map = (19, 9) if len(sr) > 200_000 else (17, 7)
+        idx = MapIndexer(
+            seeder=MinimizerSeeder(alphabet=Alphabet.DNA, hasher=NtHash2, k=k_map, w=w_map, canonical=True)
+        )(act_ctgs)
         mappings = ReadMapper(aligner=None, split_reads=False, max_secondary=0)(sr, idx)
         if len(mappings) == 0:
             return e_u32, e_u32, e_u32, e_f32, tip_reads
@@ -428,14 +468,61 @@ class _GraphResolver:
         t_idx = mappings.target_indices.astype(np.uint32, copy=False)
         t_s = mappings.target_intervals.starts.astype(np.int32, copy=False)
         t_e = mappings.target_intervals.ends.astype(np.int32, copy=False)
+        st = mappings.query_intervals.strands.astype(np.int8, copy=False)
         prim = mappings.is_primary
         anc_prim = prim & is_anchor[t_idx]
 
         for end_bit, mask in ((0, anc_prim & (t_s <= 800)), (1, anc_prim & ((u_lens[t_idx] - t_e) <= 800))):
             for qi, ti in zip(q_idx[mask].tolist(), t_idx[mask].tolist(), strict=True):
                 end_id = 2 * ti + end_bit
-                if len(tip_reads[end_id]) < 400:
+                if len(tip_reads[end_id]) < 600:
                     tip_reads[end_id].append(qi)
+
+        if ip is not None and tg is not None and et is not None and len(tg) > 0:
+            n_v = len(u_lens)
+            sr_arr = ContigEdge.SRC_REV.extract_array(et).astype(np.int32, copy=False)
+            tr_arr = ContigEdge.TGT_REV.extract_array(et).astype(np.int32, copy=False)
+            nbr_ends: dict[int, set[int]] = defaultdict(set)
+            tip_parent: dict[int, set[tuple[int, int]]] = defaultdict(set)
+            all_nbrs: dict[int, set[int]] = defaultdict(set)
+            for u in range(n_v):
+                for ei in range(int(ip[u]), int(ip[u + 1])):
+                    v = int(tg[ei])
+                    if 0 <= v < n_v and u != v:
+                        all_nbrs[u].add(v)
+                        all_nbrs[v].add(u)
+                        if bool(is_anchor[u]) and not bool(is_anchor[v]) and int(u_lens[v]) < 500:
+                            end_u = 2 * u + (1 - int(sr_arr[ei]))
+                            nbr_ends[v].add(end_u)
+                            if int(u_lens[v]) < 250:
+                                tip_parent[v].add((end_u, int(tr_arr[ei])))
+
+            if nbr_ends:
+                nbr_mask = np.zeros(n_v, dtype=np.bool_)
+                for v in nbr_ends:
+                    nbr_mask[v] = True
+                nb_prim = prim & nbr_mask[t_idx]
+                for qi, ti in zip(q_idx[nb_prim].tolist(), t_idx[nb_prim].tolist(), strict=True):
+                    for end_id in nbr_ends[ti]:
+                        if len(tip_reads[end_id]) < 600:
+                            tip_reads[end_id].append(qi)
+
+                unique_tips = {
+                    v: next(iter(ps_v)) for v, ps_v in tip_parent.items() if len(ps_v) == 1 and len(all_nbrs[v]) == 1
+                }
+                if unique_tips:
+                    t_idx, t_s, t_e, st = t_idx.copy(), t_s.copy(), t_e.copy(), st.copy()
+                    for v, (end_u, tr_v) in unique_tips.items():
+                        hit_v = prim & (t_idx == np.uint32(v))
+                        if not bool(np.any(hit_v)):
+                            continue
+                        pu, end_bit = end_u // 2, end_u & 1
+                        plen, aln_l = int(u_lens[pu]), np.maximum(t_e[hit_v] - t_s[hit_v], 1)
+                        t_idx[hit_v] = np.uint32(pu)
+                        t_s[hit_v] = 0 if end_bit == 0 else np.maximum(0, plen - aln_l)
+                        t_e[hit_v] = np.minimum(plen, aln_l) if end_bit == 0 else plen
+                        if end_bit == tr_v:
+                            st[hit_v] = -st[hit_v]
 
         if sr.n_pairs == 0:
             return e_u32, e_u32, e_u32, e_f32, tip_reads
@@ -448,7 +535,7 @@ class _GraphResolver:
             mappings.query_intervals.ends.astype(np.int32, copy=False),
             t_s,
             t_e,
-            mappings.query_intervals.strands.astype(np.int8, copy=False),
+            st,
             prim,
             u_lens,
             max_tip_bp=1_200,
@@ -481,6 +568,7 @@ class _GraphResolver:
             return e_u32, e_u32, e_u32, e_f32, spans
 
         keep_order: Types.Int32Array | None = None
+        lr = long_reads
         if max_bp > 0 and int(np.sum(long_reads.lengths, dtype=np.int64)) > max_bp:
             ord_l = np.argsort(long_reads.lengths)[::-1]
             n_keep = min(
@@ -489,12 +577,10 @@ class _GraphResolver:
             )
             keep_order = np.sort(ord_l[:n_keep]).astype(np.int32)
             lr = long_reads[keep_order]
-        else:
-            lr = long_reads
 
         sub_lr = lr[: min(len(lr), 512)]
         phred_eps = (
-            float(np.median(sub_lr.expected_errors / np.maximum(sub_lr.lengths.astype(np.float32), 1.0)))
+            float(np.median(sub_lr.expected_errors() / np.maximum(sub_lr.lengths.astype(np.float32), 1.0)))
             if len(sub_lr.quals) > 0
             else 0.02
         )
@@ -505,9 +591,8 @@ class _GraphResolver:
         eff_em = ErrorModel.from_rates(sub_rate=min(max(phred_eps, chem_eps), 0.5), ins_rate=0.0, del_rate=0.0)
         k_lr = 15 if eff_em.kmer_survival(15) >= 0.85 else 12
 
-        idx = MapIndexer(seeder=MinimizerSeeder(alphabet=Alphabet.DNA, hasher=NtHash2, k=k_lr, w=7, canonical=True))(
-            act_ctgs
-        )
+        seeder = MinimizerSeeder(alphabet=Alphabet.DNA, hasher=NtHash2, k=k_lr, w=7, canonical=True)
+        idx = MapIndexer(seeder=seeder, max_occurrences=64)(act_ctgs)
         mappings = ReadMapper(aligner=None, split_reads=True, max_secondary=0)(lr, idx)
         if len(mappings) == 0:
             return e_u32, e_u32, e_u32, e_f32, spans
@@ -607,11 +692,11 @@ class _GraphResolver:
         rec_set: set[int] = set(tip_reads.get(lo, ())) | set(tip_reads.get(hi, ()))
         if not rec_set:
             return None
-        local_reads = short_reads.select_templates(np.array(sorted(rec_set)[:600], dtype=np.int32))
+        local_reads = short_reads.select_templates(np.array(sorted(rec_set)[:800], dtype=np.int32))
         if len(local_reads) < 4:
             return None
         loc_asm = Assembler(
-            k=cls.MICRO_K, min_count=2, min_base_qual=15, max_tip_len=38, max_bubble_len=60, min_depth=2.0
+            k=cls.MICRO_K, min_count=2, min_base_qual=5, max_tip_len=38, max_bubble_len=60, min_depth=2.0
         )(local_reads)
         k_anc = cls.MICRO_K
         if len(loc_asm) == 0 or loc_asm.total_nodes == 0 or len(tail_a) < k_anc or len(head_b) < k_anc:
@@ -619,18 +704,85 @@ class _GraphResolver:
 
         a_tag, b_tag = tail_a[-k_anc:], head_b[:k_anc]
         loc_ctgs = loc_asm.active_contigs
-        for i in range(len(loc_ctgs)):
-            cand = loc_ctgs[i].seq.tobytes()
-            for orient_seq in (cand, cls.revcomp_bytes(cand)):
+        n_loc = len(loc_ctgs)
+        ori_seqs: list[tuple[bytes, bytes]] = []
+        starts: list[tuple[int, int, int]] = []
+        targets: dict[tuple[int, int], int] = {}
+        for i in range(n_loc):
+            fwd = loc_ctgs[i].seq.tobytes()
+            rev = cls.revcomp_bytes(fwd)
+            ori_seqs.append((fwd, rev))
+            for r_i, orient_seq in ((0, fwd), (1, rev)):
                 pa = orient_seq.find(a_tag)
-                if pa < 0:
+                if pa >= 0:
+                    pb = orient_seq.find(b_tag, pa)
+                    if pb >= 0 and pb - pa <= 3_500:
+                        if pb >= pa + k_anc:
+                            return orient_seq[pa + k_anc : pb], 0
+                        return b"", (pa + k_anc) - pb
+                    starts.append((i, r_i, orient_seq.rfind(a_tag)))
+                pb0 = orient_seq.find(b_tag)
+                if pb0 >= 0:
+                    targets[(i, r_i)] = pb0
+
+        if not starts or not targets:
+            return None
+
+        _, _, _, _, l_ip, l_tg, l_et, l_ovs = cls.extract_graph_csr(loc_asm)
+        if len(l_tg) == 0:
+            return None
+        l_sr = ContigEdge.SRC_REV.extract_array(l_et).astype(np.int32, copy=False)
+        l_tr = ContigEdge.TGT_REV.extract_array(l_et).astype(np.int32, copy=False)
+        l_adj: list[list[tuple[int, int, int]]] = [[] for _ in range(2 * n_loc)]
+        for u in range(n_loc):
+            for ei in range(int(l_ip[u]), int(l_ip[u + 1])):
+                v = int(l_tg[ei])
+                if 0 <= v < n_loc:
+                    l_adj[2 * u + int(l_sr[ei])].append((v, int(l_tr[ei]), int(l_ovs[ei])))
+
+        heap: list[tuple[int, int, int, int, int, tuple[tuple[int, int, int], ...]]] = []
+        best_seen: dict[tuple[int, int], int] = {}
+        for u0, r0, pa in starts:
+            rem0 = len(ori_seqs[u0][r0]) - (pa + k_anc)
+            if 0 <= rem0 <= 3_500:
+                heapq.heappush(heap, (rem0, 0, u0, r0, pa, ()))
+
+        while heap:
+            cur_len, hops, u, r, pa0, steps = heapq.heappop(heap)
+            if hops >= 24:
+                continue
+            st_key = 2 * u + r
+            vis_c = sum(1 for su, sr_s, _ in steps if su == u and sr_s == r)
+            seen_k = (st_key, vis_c)
+            if best_seen.get(seen_k, 10**9) <= cur_len:
+                continue
+            best_seen[seen_k] = cur_len
+            for v, tr, ov in l_adj[st_key]:
+                if (v, tr) in targets:
+                    pb = targets[(v, tr)]
+                    tot = cur_len + pb - ov
+                    if -k_anc <= tot <= 3_500:
+                        u0, r0 = (u, r) if not steps else (steps[0][0], steps[0][1])
+                        # Reconstruct start state from initial push.
+                        buf = bytearray(ori_seqs[u0][r0][pa0 + k_anc :])
+                        for su, sr_s, sov in steps[1:]:
+                            buf.extend(ori_seqs[su][sr_s][sov:])
+                        if pb >= ov:
+                            buf.extend(ori_seqs[v][tr][ov:pb])
+                            return bytes(buf), 0
+                        trim = ov - pb
+                        if len(buf) >= trim:
+                            return bytes(buf[: len(buf) - trim]), 0
+                        return b"", trim - len(buf)
+                v_visits = sum(1 for su, sr_s, _ in steps if su == v and sr_s == tr) + int(
+                    not steps and u == v and r == tr
+                )
+                if v_visits >= 2:
                     continue
-                pb = orient_seq.find(b_tag, pa)
-                if pb < 0 or pb - pa > 3_000:
-                    continue
-                if pb >= pa + k_anc:
-                    return orient_seq[pa + k_anc : pb], 0
-                return b"", (pa + k_anc) - pb
+                nxt_len = cur_len + max(len(ori_seqs[v][tr]) - ov, 0)
+                if nxt_len <= 3_500:
+                    init_steps = steps if steps else ((u, r, 0),)
+                    heapq.heappush(heap, (nxt_len, hops + 1, v, tr, pa0, (*init_steps, (v, tr, ov))))
         return None
 
     @staticmethod
@@ -659,7 +811,7 @@ class _GraphResolver:
             np.array([sp[2] for sp in near], dtype=np.int32),
             np.array([Strand.REVERSE if sp[3] else Strand.FORWARD for sp in near], dtype=np.int8),
         )
-        best_k = int(np.argmin(slices.expected_errors / np.maximum(slices.lengths.astype(np.float32), 1.0)))
+        best_k = int(np.argmin(slices.expected_errors() / np.maximum(slices.lengths.astype(np.float32), 1.0)))
         return slices[best_k].seq.tobytes()
 
     @staticmethod
@@ -775,7 +927,7 @@ class _GraphResolver:
                     stitch_adj[lo], stitch_adj[hi] = (hi, "ov", ov), (lo, "ov", ov)
                     continue
 
-            if -500 <= gap <= 2_500:
+            if -1_000 <= gap <= 3_500:
                 micro = cls.micro_assemble_gap(lo, hi, ctg_bytes, short_reads, tip_reads)
                 if micro is not None:
                     f_bytes, ov = micro
@@ -890,6 +1042,16 @@ class _GraphResolver:
             if bool(out_circ[ci]):
                 edge_set[(ci, 0, ci, 0)] = 0
 
+        scaf_pairs: set[tuple[int, int]] = set()
+        scaf_ends: set[int] = set()
+        for lo, hi in scaffold_edges:
+            if lo in end_remap and hi in end_remap:
+                nx, ny = end_remap[lo], end_remap[hi]
+                if nx // 2 != ny // 2 or (nx ^ ny) == 1:
+                    scaf_pairs.add((min(nx, ny), max(nx, ny)))
+                    scaf_ends.add(nx)
+                    scaf_ends.add(ny)
+
         if len(tg) > 0:
             sr_arr = ContigEdge.SRC_REV.extract_array(et).astype(np.int32, copy=False)
             tr_arr = ContigEdge.TGT_REV.extract_array(et).astype(np.int32, copy=False)
@@ -899,6 +1061,8 @@ class _GraphResolver:
                     old_y = 2 * int(tg[ei]) + int(tr_arr[ei])
                     if old_x in end_remap and old_y in end_remap:
                         nx, ny, ov_v = end_remap[old_x], end_remap[old_y], int(ovs[ei])
+                        if (nx in scaf_ends or ny in scaf_ends) and (min(nx, ny), max(nx, ny)) not in scaf_pairs:
+                            continue
                         k = (nx // 2, 1 - (nx & 1), ny // 2, ny & 1)
                         if k not in edge_set or ov_v > edge_set[k]:
                             edge_set[k] = ov_v
@@ -930,79 +1094,3 @@ class _GraphResolver:
         else:
             out_graph = Assemblies.from_parts(new_seqs, depths=out_depths, kmer_counts=out_kcs)
         return out_graph, n_stitches, used_raw_lr_fill, n_chains, rem_old
-
-    @staticmethod
-    def partition_component(
-        comp_arr: Types.Int32Array,
-        undir: list[set[int]],
-        is_mobile_bridge: Types.BoolArray,
-        u_depths: Types.Float32Array,
-        u_gc: Types.Float32Array,
-        comm_ids: Types.Int32Array[int, int],
-        comm_wts: Types.Float32Array[int, int],
-    ) -> list[Types.Int32Array]:
-        r"""Split a multi-plasmid component across uncontracted mobile hubs when pan-communities conflict."""
-        if len(comp_arr) <= 1 or not bool(np.any(is_mobile_bridge[comp_arr])):
-            return [comp_arr]
-        comp_set = set(comp_arr.tolist())
-        non_br = [u for u in comp_arr.tolist() if not bool(is_mobile_bridge[u])]
-        if len(non_br) <= 1:
-            return [comp_arr]
-
-        vis: set[int] = set()
-        sub_arms: list[list[int]] = []
-        for s in non_br:
-            if s in vis:
-                continue
-            arm, stack = [], [s]
-            vis.add(s)
-            while stack:
-                cur = stack.pop()
-                arm.append(cur)
-                for nb in undir[cur]:
-                    if nb in comp_set and nb not in vis and not bool(is_mobile_bridge[nb]):
-                        vis.add(nb)
-                        stack.append(nb)
-            sub_arms.append(arm)
-        if len(sub_arms) <= 1:
-            return [comp_arr]
-
-        arm_comms = [
-            {
-                int(comm_ids[u, sl])
-                for u in arm
-                for sl in range(comm_ids.shape[1])
-                if int(comm_ids[u, sl]) >= 0 and float(comm_wts[u, sl]) >= 0.25
-            }
-            for arm in sub_arms
-        ]
-        if not any(
-            arm_comms[i] and arm_comms[j] and arm_comms[i].isdisjoint(arm_comms[j])
-            for i in range(len(sub_arms))
-            for j in range(i + 1, len(sub_arms))
-        ):
-            return [comp_arr]
-
-        parent = list(range(len(sub_arms)))
-
-        def _find(x: int) -> int:
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            return x
-
-        for i in range(len(sub_arms)):
-            for j in range(i + 1, len(sub_arms)):
-                if arm_comms[i] and arm_comms[j]:
-                    if not arm_comms[i].isdisjoint(arm_comms[j]):
-                        parent[_find(i)] = _find(j)
-                else:
-                    di, dj = float(np.mean(u_depths[sub_arms[i]])), float(np.mean(u_depths[sub_arms[j]]))
-                    gi, gj = float(np.mean(u_gc[sub_arms[i]])), float(np.mean(u_gc[sub_arms[j]]))
-                    if max(di, dj) / max(min(di, dj), 1.0) <= 1.5 and abs(gi - gj) <= 0.04:
-                        parent[_find(i)] = _find(j)
-
-        buckets: dict[int, list[int]] = defaultdict(list)
-        for i, arm in enumerate(sub_arms):
-            buckets[_find(i)].extend(arm)
-        return [np.array(sorted(nodes), dtype=np.int32) for nodes in buckets.values()]

@@ -49,6 +49,7 @@ from dataclasses import field
 from typing import Any, ClassVar
 
 import numpy as np
+from baclib.client.seqhub import ProteinAnnotations
 from baclib.pipeline import Tool
 from baclib.seq.assembly import Assemblies
 from baclib.seq.gene import GeneFinder, Genes, TrainingInfo
@@ -57,14 +58,15 @@ from baclib.seq.models import Seqs
 from baclib.struct import Batch
 from baclib.types import Types
 
+from plong._ann import _Annotations
 from plong.io import Archive, StepEvent
 
 type Plasmid = Genome
 type Plasmids = Genomes
 
 
-class Extractor(Tool[Seqs, Genomes]):
-    r"""Tool that predicts plasmid ORFs and builds per-plasmid gene-order graphs.
+class Extractor(Tool[Seqs | Assemblies, Genomes]):
+    r"""Tool that predicts plasmid ORFs and builds per-plasmid gene-order graphs from `Seqs` or `Assemblies`.
 
     Reads circular vs. linear topology from [FASTA](https://en.wikipedia.org/wiki/FASTA_format)
     headers (or an explicit override), runs [Prodigal](https://github.com/hyattpd/Prodigal)-style
@@ -136,10 +138,15 @@ class Extractor(Tool[Seqs, Genomes]):
         r"""Whether this extractor can process FASTA chunks independently (`meta=True` and `per_file=False`)."""
         return bool(self.gene_finder.meta) and not bool(self.per_file)
 
+    def _init_stream_state(self) -> Any:
+        return [0, 0]
+
     def _run_chunk_with_offset(self, chunk: Batch[Any], rec_offset: int, state: Any) -> tuple[Plasmids, int]:
         out, cum_out = super()._run_chunk_with_offset(chunk, rec_offset, state)
-        if rec_offset != 0 and len(out.contig_indices) > 0:
-            out = out.replace(contig_indices=out.contig_indices + np.uint32(rec_offset))
+        ctg_off = int(state[1])
+        state[1] = ctg_off + (chunk.total_nodes if isinstance(chunk, Assemblies) else len(chunk))
+        if ctg_off != 0 and len(out.contig_indices) > 0:
+            out = out.replace(contig_indices=out.contig_indices + np.uint32(ctg_off))
         return out, cum_out
 
     @classmethod
@@ -333,7 +340,7 @@ class Extractor(Tool[Seqs, Genomes]):
                 continue
 
         if not trained:
-            return self.gene_finder(seqs, circular=contig_circ, meta=True), 0, len(seqs)
+            return self.gene_finder.replace(meta=True, training_info=None)(seqs, circular=contig_circ), 0, len(seqs)
 
         t_keys = np.array(list(trained.keys()), dtype=np.int32)
         assign: Types.Int32Array = np.full(len(seqs), -1, dtype=np.int32)
@@ -354,8 +361,16 @@ class Extractor(Tool[Seqs, Genomes]):
         if len(active_groups) == 1:
             g0 = int(active_groups[0])
             if g0 < 0:
-                return self.gene_finder(seqs, circular=contig_circ, meta=True), len(trained), n_meta
-            return self.gene_finder(seqs, circular=contig_circ, training_info=trained[g0]), len(trained), 0
+                return (
+                    self.gene_finder.replace(meta=True, training_info=None)(seqs, circular=contig_circ),
+                    len(trained),
+                    n_meta,
+                )
+            return (
+                self.gene_finder.replace(meta=False, training_info=trained[g0])(seqs, circular=contig_circ),
+                len(trained),
+                0,
+            )
 
         parts: list[Genes] = []
         for gi, g in enumerate(active_groups):
@@ -363,13 +378,12 @@ class Extractor(Tool[Seqs, Genomes]):
             g_idx = np.flatnonzero(assign == g_int).astype(np.int32)
             prefix = f"cds_g{gi}".encode("ascii")
             if g_int < 0:
-                part = self.gene_finder(seqs[g_idx], circular=contig_circ[g_idx], meta=True, prefix=prefix)
+                part = self.gene_finder.replace(meta=True, training_info=None, prefix=prefix)(
+                    seqs[g_idx], circular=contig_circ[g_idx]
+                )
             else:
-                part = self.gene_finder(
-                    seqs[g_idx],
-                    circular=contig_circ[g_idx],
-                    training_info=trained[g_int],
-                    prefix=prefix,
+                part = self.gene_finder.replace(meta=False, training_info=trained[g_int], prefix=prefix)(
+                    seqs[g_idx], circular=contig_circ[g_idx]
                 )
             if len(part) > 0:
                 remapped = part.replace(
@@ -385,38 +399,46 @@ class Extractor(Tool[Seqs, Genomes]):
 
     def __call__(
         self,
-        seqs: Seqs[Any],
+        inputs: Seqs[Any] | Assemblies,
         /,
         *,
         file_offsets: Types.UInt32Array | None = None,
         record_names: Types.BytesArray | None = None,
     ) -> Plasmids:
-        r"""Predict open reading frames and compile `seqs` into gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes]).
+        r"""Predict open reading frames and compile `inputs` (`Seqs` or `Assemblies`) into gene-order graphs ([`Genomes`][baclib.seq.genome.Genomes]).
 
         Args:
-            seqs: Input nucleotide [`Seqs`][baclib.seq.models.Seqs] batch (use
+            inputs: Input nucleotide [`Seqs`][baclib.seq.models.Seqs] batch or bidirected
+                [`Assemblies`][baclib.seq.assembly.Assemblies] graph (use
                 [`Archive.read_fasta`][plong.io.Archive.read_fasta] to load FASTA files from disk).
             file_offsets: Optional contig boundary offsets when grouping multiple files under
-                `per_file=True`.
-            record_names: Optional byte-string array overriding output plasmid names.
+                `per_file=True` (`Seqs` inputs only).
+            record_names: Optional byte-string array overriding output plasmid names (`Seqs` inputs
+                only).
 
         Returns:
             [`Genomes`][baclib.seq.genome.Genomes] (`Plasmids`) batch containing one
             gene-order graph per plasmid (including 0-ORF plasmids).
 
         Raises:
-            TypeError: If `seqs` is not a [`Seqs`][baclib.seq.models.Seqs] instance.
-            ValueError: If `file_offsets` or `record_names` do not match the contig count.
+            TypeError: If `inputs` is neither [`Seqs`][baclib.seq.models.Seqs] nor
+                [`Assemblies`][baclib.seq.assembly.Assemblies].
+            ValueError: If `file_offsets` or `record_names` are passed with `Assemblies` or do not
+                match the contig count.
         """
-        if not isinstance(seqs, Seqs):
+        if isinstance(inputs, Assemblies):
+            if file_offsets is not None or record_names is not None:
+                raise ValueError("file_offsets and record_names apply only to Seqs inputs, not Assemblies.")
+            return self._extract_assemblies(inputs)
+        if not isinstance(inputs, Seqs):
             raise TypeError(
-                f"Extractor expects a baclib Seqs batch, got {type(seqs).__name__}; "
+                f"Extractor expects a baclib Seqs or Assemblies batch, got {type(inputs).__name__}; "
                 "load FASTA files with Archive.read_fasta(...) first."
             )
         w0 = Archive.stdin_wait_s()
         t0 = time.perf_counter()
         cleaned, contig_circ, rec_names, f_offs, rec_bps, rec_circ = self._prepare_records(
-            seqs, file_offsets, record_names
+            inputs, file_offsets, record_names
         )
         StepEvent.emit(
             "ingest",
@@ -469,28 +491,12 @@ class Extractor(Tool[Seqs, Genomes]):
         )
         return genomes
 
-    def from_assemblies(
+    def _extract_assemblies(
         self,
         assemblies: Assemblies,
         /,
     ) -> Plasmids:
-        r"""Predict ORFs across unitigs of `assemblies` and project into [`Genomes`][baclib.seq.genome.Genomes] across overlaps.
-
-        Uses [`Assemblies.to_genomes`][baclib.seq.assembly.Assemblies.to_genomes] to bridge adjacent
-        genes across bidirected unitig overlap links in [Rust](https://www.rust-lang.org/),
-        preserving assembly record `names` and marking single-unitig self-loops and closed
-        single-walk circular assemblies as circular.
-
-        Args:
-            assemblies: Input [`Assemblies`][baclib.seq.assembly.Assemblies] batch (from
-                `plong assemble` or [GFA](https://gfa-spec.github.io/GFA-spec/)).
-
-        Returns:
-            [`Genomes`][baclib.seq.genome.Genomes] (`Plasmids`) batch aligned 1-to-1 with
-            `assemblies`.
-        """
-        if not isinstance(assemblies, Assemblies):
-            raise TypeError(f"Extractor.from_assemblies expects Assemblies, got {type(assemblies).__name__}.")
+        r"""Predict ORFs across unitigs of `assemblies` and project into [`Genomes`][baclib.seq.genome.Genomes] across overlaps."""
         w0 = Archive.stdin_wait_s()
         t0 = time.perf_counter()
         n_asm = len(assemblies)
@@ -539,6 +545,10 @@ class Extractor(Tool[Seqs, Genomes]):
         genomes = assemblies.to_genomes(genes)
         if not np.array_equal(genomes.circular, rec_circ):
             genomes = genomes.replace(circular=rec_circ)
+        ref_prots = getattr(assemblies, "proteins", Seqs.empty())
+        ref_anns = getattr(assemblies, "annotations", ProteinAnnotations.empty())
+        if isinstance(ref_prots, Seqs) and isinstance(ref_anns, ProteinAnnotations):
+            genomes = _Annotations.lift_to_genomes(genomes, ref_prots, ref_anns)
         StepEvent.emit(
             "genomes",
             t0,

@@ -21,8 +21,47 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  changelog:
+    name: Verify & Extract Release Notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract release notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          python3 - "${GITHUB_REF_NAME#v}" <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          ver = sys.argv[1]
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(
+              rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              text,
+              flags=re.MULTILINE | re.DOTALL,
+          )
+          if m is None or not (body := m.group(1).strip()):
+              sys.exit(
+                  f"ERROR: CHANGELOG.md is missing a non-empty '## [{ver}]' section. "
+                  f"Run 'just release {ver}' before tagging."
+              )
+          Path("RELEASE_NOTES.md").write_text(body + "\n", encoding="utf-8")
+          PY
+
+      - name: Upload release notes artifact
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: RELEASE_NOTES.md
+          retention-days: 7
+
   build-linux:
     name: Build Linux Wheel (${{ matrix.label }})
+    needs: [changelog]
     runs-on: ${{ matrix.os }}
     container:
       image: ${{ matrix.container }}
@@ -80,6 +119,7 @@ jobs:
 
   build-macos:
     name: Build macOS Wheel (${{ matrix.label }})
+    needs: [changelog]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -136,6 +176,7 @@ jobs:
 
   build-sdist:
     name: Build & Verify Source Distribution (sdist)
+    needs: [changelog]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -172,7 +213,7 @@ jobs:
   publish-pypi:
     name: Publish to PyPI (Trusted Publishing)
     if: startsWith(github.ref, 'refs/tags/v') && github.event.inputs.dry_run != 'true'
-    needs: [build-linux, build-macos, build-sdist]
+    needs: [changelog, build-linux, build-macos, build-sdist]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -191,7 +232,7 @@ jobs:
   github-release:
     name: Create GitHub Release
     if: startsWith(github.ref, 'refs/tags/v') && github.event.inputs.dry_run != 'true'
-    needs: [build-linux, build-macos, build-sdist, publish-pypi]
+    needs: [changelog, build-linux, build-macos, build-sdist, publish-pypi]
     runs-on: ubuntu-latest
     steps:
       - name: Download distribution artifacts
@@ -201,9 +242,16 @@ jobs:
           path: dist/
           merge-multiple: true
 
+      - name: Download release notes artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: .
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: false
           prerelease: ${{ contains(github.ref_name, 'a') || contains(github.ref_name, 'b') || contains(github.ref_name, 'rc') || contains(github.ref_name, '-') }}

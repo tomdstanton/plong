@@ -17,8 +17,9 @@ from baclib.seq.models import Seqs
 from baclib.seq.reads.models import ReadChemistry, Reads
 from baclib.types import Types
 from clio.color import Colors
+from clio.spinner import Spinner
 
-from plong.cli import App, _CliShared, _LiveSpinner
+from plong.cli import App, _CliShared
 from plong.io import Archive, ReadIngestor, StepEvent, _TimedStdinReader
 from plong.tsv import PlongTsv
 
@@ -73,8 +74,8 @@ class _StubPlsdbClient(PlsdbClient):
         del kwargs
         return np.array([b"NZ_PIPE01.1"], dtype="S")
 
-    def fetch_seqs(self, accessions: Any, **kwargs: Any) -> Seqs[Any]:
-        del accessions, kwargs
+    def fetch_seqs(self, plasmids: Any, *, poll_interval: float = 2.0, max_wait: float = 300.0) -> Seqs[Any]:
+        del plasmids, poll_interval, max_wait
         return Seqs.from_parts([b"NZ_PIPE01.1"], [b"ATG" + b"GCT" * 1000 + b"TAA"])
 
 
@@ -179,7 +180,7 @@ class TestPipeStreamingAndFormatting:
         assert "\033[36m" not in err_nc.buffer.getvalue().decode("utf-8")
 
     def test_fetch_download_label_stdout_box_active_elapsed_and_sigpipe(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("plong.pipeline.PlsdbClient", _StubPlsdbClient)
+        monkeypatch.setattr("plong.workflow.PlsdbClient", _StubPlsdbClient)
         out_stream = _FakeStd(tty=False)
         err_stream = _FakeStd(tty=True)
         monkeypatch.setattr(sys, "stdout", out_stream)
@@ -187,7 +188,7 @@ class TestPipeStreamingAndFormatting:
         monkeypatch.delenv("NO_COLOR", raising=False)
         monkeypatch.setenv("TERM", "xterm-256color")
 
-        App.main(["fetch", "-V", "-s", "573"])
+        App.CLI(["fetch", "-V", "-s", "573"])
         err_text = Colors.strip_ansi(err_stream.buffer.getvalue().decode("utf-8"))
         assert "fetch · filter" in err_text
         assert "fetch · download" in err_text
@@ -214,7 +215,7 @@ class TestPipeStreamingAndFormatting:
 
         monkeypatch.setattr("plong.cli.PackageMeta.emit", _raise_pipe)
         with pytest.raises(SystemExit) as exc:
-            App.main(["info"])
+            App.CLI(["info"])
         assert exc.value.code == 141
 
     def test_spinner_gating_non_tty_json_agent_and_verbose_clear(
@@ -227,41 +228,41 @@ class TestPipeStreamingAndFormatting:
         monkeypatch.setenv("TERM", "xterm-256color")
 
         # --json emits zero spurious spinner messages
-        App.main(["extract", str(fa), "-o", str(tmp_path / "j.bacz"), "--meta", "--json"])
+        App.CLI(["extract", str(fa), "-o", str(tmp_path / "j.bacz"), "--meta", "--json"])
         env = json.loads(capsys.readouterr().out.strip())
         assert env["ok"] is True and env["messages"] == []
 
         # Non-TTY stderr without -V emits zero spinner/completion lines
         err_ntty = _FakeStd(tty=False)
         monkeypatch.setattr(sys, "stderr", err_ntty)
-        App.main(["extract", str(fa), "-o", str(tmp_path / "n.bacz"), "--meta"])
+        App.CLI(["extract", str(fa), "-o", str(tmp_path / "n.bacz"), "--meta"])
         assert err_ntty.buffer.getvalue() == b""
 
         # CLIO_AGENT=1 suppresses spinner even on a TTY
         err_agent = _FakeStd(tty=True)
         monkeypatch.setattr(sys, "stderr", err_agent)
         monkeypatch.setenv("CLIO_AGENT", "1")
-        App.main(["extract", str(fa), "-o", str(tmp_path / "a.bacz"), "--meta"])
+        App.CLI(["extract", str(fa), "-o", str(tmp_path / "a.bacz"), "--meta"])
         assert err_agent.buffer.getvalue() == b""
         monkeypatch.delenv("CLIO_AGENT")
 
         # Interactive TTY without -V prints clean past-tense ✔ line; with -V omits ✔ above summary box
         err_ok = _FakeStd(tty=True)
         monkeypatch.setattr(sys, "stderr", err_ok)
-        App.main(["extract", str(fa), "-o", str(tmp_path / "t.bacz"), "--meta"])
-        ok_txt = Colors.strip_ansi(err_ok.buffer.getvalue().decode("utf-8"))
-        assert "✔ Extracted 1 plasmids" in ok_txt and "saving · writing" not in ok_txt
+        App.CLI(["extract", str(fa), "-o", str(tmp_path / "t.bacz"), "--meta"])
+        ok_last = Colors.strip_ansi(err_ok.buffer.getvalue().decode("utf-8")).rsplit("\r", 1)[-1]
+        assert "✔ Extracted 1 plasmids" in ok_last and "saving · writing" not in ok_last
 
         err_v = _FakeStd(tty=True)
         monkeypatch.setattr(sys, "stderr", err_v)
-        App.main(["extract", str(fa), "-o", str(tmp_path / "v.bacz"), "--meta", "-V"])
+        App.CLI(["extract", str(fa), "-o", str(tmp_path / "v.bacz"), "--meta", "-V"])
         v_txt = Colors.strip_ansi(err_v.buffer.getvalue().decode("utf-8"))
         assert "plong extract" in v_txt and "✔" not in v_txt
 
-        # _LiveSpinner still prints ✖ on errors even when persist_on_success=False
+        # Spinner(transient=True) still prints ✖ on errors
         err_fail = _FakeStd(tty=True)
         monkeypatch.setattr(sys, "stderr", err_fail)
-        with pytest.raises(RuntimeError), _LiveSpinner("working", enabled=True, persist_on_success=False):
+        with pytest.raises(RuntimeError), Spinner("working", enabled=True, transient=True):
             raise RuntimeError("boom")
         assert "✖" in Colors.strip_ansi(err_fail.buffer.getvalue().decode("utf-8"))
 

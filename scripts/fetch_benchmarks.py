@@ -2,7 +2,9 @@
 
 from pathlib import Path
 
+import numpy as np
 from baclib.client.ncbi import NcbiNuccoreClient
+from baclib.io.fasta import FastaWriter
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "tests" / "data"
 ACCESSIONS_PATH = DATA_DIR / "accessions.txt"
@@ -19,21 +21,16 @@ def fetch_benchmarks() -> dict[str, str]:
         raise FileNotFoundError(f"Missing accession manifest: {ACCESSIONS_PATH}")
 
     accessions = [ln.strip() for ln in ACCESSIONS_PATH.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    chunks: list[bytes] = []
-    status: dict[str, str] = {}
-
+    acc_arr = np.array([a.encode("ascii") for a in accessions], dtype="S")
     with NcbiNuccoreClient() as nuc:
-        for acc in accessions:
-            raw_fa = nuc.fetch_fasta_bytes(acc)
-            if raw_fa:
-                chunks.append(raw_fa if raw_fa.endswith(b"\n") else raw_fa + b"\n")
-                status[acc] = f"downloaded ({len(raw_fa):,} bytes)"
-            else:
-                status[acc] = "missing"
+        seqs = nuc.fetch_seqs(acc_arr, truncate_id=False)
+    with SEQUENCES_PATH.open("wb") as fh:
+        FastaWriter(fh).write(seqs)
 
-    payload = b"".join(chunks)
-    SEQUENCES_PATH.write_bytes(payload)
-    status[str(SEQUENCES_PATH.name)] = f"wrote {len(chunks)}/{len(accessions)} records ({len(payload):,} bytes)"
+    status = {acc: f"downloaded ({int(ln):,} bp)" for acc, ln in zip(accessions, seqs.lengths.tolist(), strict=True)}
+    status[str(SEQUENCES_PATH.name)] = (
+        f"wrote {len(seqs)}/{len(accessions)} records ({SEQUENCES_PATH.stat().st_size:,} bytes)"
+    )
     return status
 
 

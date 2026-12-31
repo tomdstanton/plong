@@ -1,4 +1,4 @@
-r"""Tests for `plong.tsv` writers (`PlongTsv` and archive-specific `TsvWriter` subclasses) and `plong tsv` CLI."""
+r"""Tests for `plong.tsv` writers (`PlongTsv` and archive-specific `TabularWriter` subclasses) and `plong tsv` CLI."""
 
 import gzip
 import json
@@ -283,35 +283,35 @@ class TestPlongTsvExportAndCli:
 
         # --schema and --dry-run --json
         with pytest.raises(SystemExit) as s_exc:
-            App.main(["tsv", "--schema"])
+            App.CLI(["tsv", "--schema"])
         assert s_exc.value.code == 0
         schema = json.loads(capsys.readouterr().out)
         assert "table" in schema["properties"] and "columns" in schema["properties"]
 
-        App.main(["tsv", str(hits_path), "--dry-run", "--json"])
+        App.CLI(["tsv", str(hits_path), "--dry-run", "--json"])
         dry = json.loads(capsys.readouterr().out)
         assert dry["ok"] is True and dry["dry_run"] is True
 
         # Default `-` stdout streaming with comma-separated and repeated `-c`
-        App.main(["tsv", str(hits_path), "-c", "query,target", "-c", "ani", "--precision", "3"])
+        App.CLI(["tsv", str(hits_path), "-c", "query,target", "-c", "ani", "--precision", "3"])
         out_lines = capsys.readouterr().out.splitlines()
         assert out_lines[0] == "query\ttarget\tani"
         assert len(out_lines) == 1 + len(hits)
 
         # --table communities + --no-header to stdout
-        App.main(["tsv", str(cl_path), "-t", "communities", "--no-header"])
+        App.CLI(["tsv", str(cl_path), "-t", "communities", "--no-header"])
         comm_lines = capsys.readouterr().out.splitlines()
         assert len(comm_lines) == len(clusters)
 
         # -o file.tsv.gz with --json
         gz_out = tmp_path / "cli_hits.tsv.gz"
-        App.main(["tsv", str(hits_path), "-o", str(gz_out), "--na", ".", "--json"])
+        App.CLI(["tsv", str(hits_path), "-o", str(gz_out), "--na", ".", "--json"])
         env_file = json.loads(capsys.readouterr().out)
         assert env_file["ok"] is True and env_file["result"]["table"] == "hits"
         assert gzip.decompress(gz_out.read_bytes()).decode().splitlines()[0].startswith("query\ttarget\t")
 
         # Default `-o -` with --json captures binary stdout rows inside AgentResult.messages without crashing
-        App.main(["tsv", str(cl_path), "-c", "plasmid,community_id", "--json"])
+        App.CLI(["tsv", str(cl_path), "-c", "plasmid,community_id", "--json"])
         env_std = json.loads(capsys.readouterr().out)
         assert env_std["ok"] is True and env_std["result"]["output"] == "-"
         stdout_lines = "\n".join(m["text"] for m in env_std["messages"] if m["level"] == "stdout").splitlines()

@@ -94,9 +94,7 @@ class PlSolveInputView(ctypes.Structure):
         ("n_families", ctypes.c_size_t),
         ("prior_offsets", ctypes.c_void_p),
         ("prior_lengths", ctypes.c_void_p),
-        ("prior_src_ends", ctypes.c_void_p),
-        ("prior_tgt_fams", ctypes.c_void_p),
-        ("prior_tgt_ends", ctypes.c_void_p),
+        ("prior_edges", ctypes.c_void_p),
         ("prior_col_scores", ctypes.c_void_p),
         ("prior_inv_scores", ctypes.c_void_p),
         ("prior_mean_gaps", ctypes.c_void_p),
@@ -107,6 +105,9 @@ class PlSolveInputView(ctypes.Structure):
         ("cor_end_y", ctypes.c_void_p),
         ("cor_net_gap", ctypes.c_void_p),
         ("cor_step_unitigs", ctypes.c_void_p),
+        ("cor_step_revs", ctypes.c_void_p),
+        ("cor_step_ovs", ctypes.c_void_p),
+        ("cor_close_ovs", ctypes.c_void_p),
         ("cor_offsets", ctypes.c_void_p),
         ("cor_lengths", ctypes.c_void_p),
         ("n_cor_steps", ctypes.c_size_t),
@@ -181,6 +182,45 @@ class PlContractResult(ctypes.Structure):
     )
 
 
+class PlOlcInputView(ctypes.Structure):
+    _fields_ = (
+        ("reads", PlSeqsView),
+        ("n_reads", ctypes.c_size_t),
+        ("query_indices", ctypes.c_void_p),
+        ("target_indices", ctypes.c_void_p),
+        ("query_starts", ctypes.c_void_p),
+        ("query_ends", ctypes.c_void_p),
+        ("target_starts", ctypes.c_void_p),
+        ("target_ends", ctypes.c_void_p),
+        ("strands", ctypes.c_void_p),
+        ("n_chains", ctypes.c_size_t),
+        ("comp_lut", ctypes.c_void_p),
+        ("min_cov_span_bp", ctypes.c_int32),
+        ("min_trimmed_bp", ctypes.c_int32),
+        ("min_ov_bp", ctypes.c_int32),
+        ("max_hang_bp", ctypes.c_int32),
+        ("max_tip_bp", ctypes.c_int32),
+        ("max_bubble_bp", ctypes.c_int32),
+    )
+
+
+class PlOlcResult(ctypes.Structure):
+    _fields_ = (
+        ("n_unitigs", ctypes.c_size_t),
+        ("seqs", PlBuf),
+        ("offsets", PlBuf),
+        ("lengths", PlBuf),
+        ("depths", PlBuf),
+        ("is_circular", PlBuf),
+        ("n_edges", ctypes.c_size_t),
+        ("sources", PlBuf),
+        ("targets", PlBuf),
+        ("src_revs", PlBuf),
+        ("tgt_revs", PlBuf),
+        ("overlaps", PlBuf),
+    )
+
+
 @final
 class NativeAssemble:
     _bound_lib: ClassVar[ctypes.CDLL | None] = None
@@ -211,6 +251,11 @@ class NativeAssemble:
                 (
                     "pl_assemble_contract_walks",
                     [ctypes.POINTER(PlContractInputView), ctypes.POINTER(PlContractResult)],
+                    None,
+                ),
+                (
+                    "pl_assemble_olc_layout",
+                    [ctypes.POINTER(PlOlcInputView), ctypes.POINTER(PlOlcResult)],
                     None,
                 ),
             ),
@@ -285,7 +330,7 @@ class NativeAssemble:
         is_chr_arm: Types.BoolArray,
         *,
         max_corridor_bp: int = 25_000,
-        max_hops: int = 12,
+        max_hops: int = 48,
     ) -> tuple[
         Types.UInt32Array,
         Types.UInt32Array,
@@ -348,9 +393,7 @@ class NativeAssemble:
         tip_sims: Types.Float32Array[int, int],
         prior_offsets: Types.Int32Array,
         prior_lengths: Types.Int32Array,
-        prior_src_ends: Types.UInt8Array,
-        prior_tgt_fams: Types.UInt32Array,
-        prior_tgt_ends: Types.UInt8Array,
+        prior_edges: Types.UInt32Array,
         prior_col_scores: Types.Float32Array,
         prior_inv_scores: Types.Float32Array,
         prior_mean_gaps: Types.Float32Array,
@@ -359,6 +402,9 @@ class NativeAssemble:
         cor_end_y: Types.UInt32Array,
         cor_net_gap: Types.Int32Array,
         cor_step_unitigs: Types.Int32Array,
+        cor_step_revs: Types.UInt8Array,
+        cor_step_ovs: Types.Int32Array,
+        cor_close_ovs: Types.Int32Array,
         cor_offsets: Types.Int32Array,
         cor_lengths: Types.Int32Array,
         pe_end_x: Types.UInt32Array,
@@ -403,9 +449,7 @@ class NativeAssemble:
         ts = np.ascontiguousarray(tip_sims, dtype=np.float32)
         po = np.ascontiguousarray(prior_offsets, dtype=np.int32)
         pl = np.ascontiguousarray(prior_lengths, dtype=np.int32)
-        pse = np.ascontiguousarray(prior_src_ends, dtype=np.uint8)
-        ptf = np.ascontiguousarray(prior_tgt_fams, dtype=np.uint32)
-        pte = np.ascontiguousarray(prior_tgt_ends, dtype=np.uint8)
+        pe = np.ascontiguousarray(prior_edges, dtype=np.uint32)
         pcs = np.ascontiguousarray(prior_col_scores, dtype=np.float32)
         pis = np.ascontiguousarray(prior_inv_scores, dtype=np.float32)
         pmg = np.ascontiguousarray(prior_mean_gaps, dtype=np.float32)
@@ -414,6 +458,9 @@ class NativeAssemble:
         cey = np.ascontiguousarray(cor_end_y, dtype=np.uint32)
         cng = np.ascontiguousarray(cor_net_gap, dtype=np.int32)
         csu = np.ascontiguousarray(cor_step_unitigs, dtype=np.int32)
+        csr = np.ascontiguousarray(cor_step_revs, dtype=np.uint8)
+        cso = np.ascontiguousarray(cor_step_ovs, dtype=np.int32)
+        cco = np.ascontiguousarray(cor_close_ovs, dtype=np.int32)
         co = np.ascontiguousarray(cor_offsets, dtype=np.int32)
         cln = np.ascontiguousarray(cor_lengths, dtype=np.int32)
         pex = np.ascontiguousarray(pe_end_x, dtype=np.uint32)
@@ -444,19 +491,20 @@ class NativeAssemble:
             n_families=len(po),
             prior_offsets=Native.ptr(po),
             prior_lengths=Native.ptr(pl),
-            prior_src_ends=Native.ptr(pse),
-            prior_tgt_fams=Native.ptr(ptf),
-            prior_tgt_ends=Native.ptr(pte),
+            prior_edges=Native.ptr(pe),
             prior_col_scores=Native.ptr(pcs),
             prior_inv_scores=Native.ptr(pis),
             prior_mean_gaps=Native.ptr(pmg),
             prior_std_gaps=Native.ptr(psg),
-            n_prior_edges=len(ptf),
+            n_prior_edges=len(pe),
             n_corridors=len(cex),
             cor_end_x=Native.ptr(cex),
             cor_end_y=Native.ptr(cey),
             cor_net_gap=Native.ptr(cng),
             cor_step_unitigs=Native.ptr(csu),
+            cor_step_revs=Native.ptr(csr),
+            cor_step_ovs=Native.ptr(cso),
+            cor_close_ovs=Native.ptr(cco),
             cor_offsets=Native.ptr(co),
             cor_lengths=Native.ptr(cln),
             n_cor_steps=len(csu),
@@ -557,4 +605,77 @@ class NativeAssemble:
             Native.take_array(res.kmer_counts, np.uint32),
             Native.take_array(res.is_circular, np.uint8).astype(np.bool_, copy=False),
             Native.take_array(res.rem_old_nodes, np.int32),
+        )
+
+    @classmethod
+    def olc_layout(
+        cls,
+        reads: Seqs[Any],
+        query_indices: Types.UInt32Array,
+        target_indices: Types.UInt32Array,
+        query_starts: Types.Int32Array,
+        query_ends: Types.Int32Array,
+        target_starts: Types.Int32Array,
+        target_ends: Types.Int32Array,
+        strands: Types.Int8Array,
+        *,
+        min_cov_span_bp: int,
+        min_trimmed_bp: int,
+        min_ov_bp: int,
+        max_hang_bp: int,
+        max_tip_bp: int,
+        max_bubble_bp: int,
+    ) -> tuple[
+        Types.UInt8Array,
+        Types.Int32Array,
+        Types.Int32Array,
+        Types.Float32Array,
+        Types.BoolArray,
+        Types.Int32Array,
+        Types.Int32Array,
+        Types.UInt8Array,
+        Types.UInt8Array,
+        Types.Int32Array,
+    ]:
+        qi = np.ascontiguousarray(query_indices, dtype=np.uint32)
+        ti = np.ascontiguousarray(target_indices, dtype=np.uint32)
+        qs = np.ascontiguousarray(query_starts, dtype=np.int32)
+        qe = np.ascontiguousarray(query_ends, dtype=np.int32)
+        ts = np.ascontiguousarray(target_starts, dtype=np.int32)
+        te = np.ascontiguousarray(target_ends, dtype=np.int32)
+        st = np.ascontiguousarray(strands, dtype=np.int8)
+        lut = np.ascontiguousarray(Alphabet.DNA.complement_lut, dtype=np.uint8)
+
+        view = PlOlcInputView(
+            reads=Native.seqs_view(reads),
+            n_reads=len(reads),
+            query_indices=Native.ptr(qi),
+            target_indices=Native.ptr(ti),
+            query_starts=Native.ptr(qs),
+            query_ends=Native.ptr(qe),
+            target_starts=Native.ptr(ts),
+            target_ends=Native.ptr(te),
+            strands=Native.ptr(st),
+            n_chains=len(qi),
+            comp_lut=Native.ptr(lut),
+            min_cov_span_bp=int(min_cov_span_bp),
+            min_trimmed_bp=int(min_trimmed_bp),
+            min_ov_bp=int(min_ov_bp),
+            max_hang_bp=int(max_hang_bp),
+            max_tip_bp=int(max_tip_bp),
+            max_bubble_bp=int(max_bubble_bp),
+        )
+        res = PlOlcResult()
+        cls._lib().pl_assemble_olc_layout(ctypes.byref(view), ctypes.byref(res))
+        return (
+            Native.take_array(res.seqs, np.uint8),
+            Native.take_array(res.offsets, np.int32),
+            Native.take_array(res.lengths, np.int32),
+            Native.take_array(res.depths, np.float32),
+            Native.take_array(res.is_circular, np.uint8).astype(np.bool_, copy=False),
+            Native.take_array(res.sources, np.int32),
+            Native.take_array(res.targets, np.int32),
+            Native.take_array(res.src_revs, np.uint8),
+            Native.take_array(res.tgt_revs, np.uint8),
+            Native.take_array(res.overlaps, np.int32),
         )

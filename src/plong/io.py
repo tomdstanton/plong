@@ -41,18 +41,18 @@ Examples:
 import sys
 import time
 from collections.abc import Buffer, Callable, Generator, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from io import BufferedIOBase, RawIOBase
 from pathlib import Path
-from typing import IO, Any, ClassVar, Literal, Never, cast, final
+from typing import IO, Any, ClassVar, Literal, Never, Self, cast, final
 
 import numpy as np
 from baclib.graph.models import Edge, Graphs
 from baclib.io.auto import BioIO
 from baclib.io.bacz import BaczReader, BaczWriter
-from baclib.io.base import BioFormat, PeekableReader, _BaseIO
+from baclib.io.base import BioFormat, PeekableReader
 from baclib.io.codec import BaczCodec
 from baclib.io.fasta import FastaReader
 from baclib.io.store import BatchStore
@@ -94,6 +94,30 @@ class _CountingBinaryWriter:
         return self._count[0]
 
 
+@final
+class _NoopProgress:
+    r"""Zero-allocation inactive progress handle returned when no CLI `-V` bar factory is bound."""
+
+    __slots__ = ()
+    enabled: ClassVar[bool] = False
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def update(
+        self,
+        completed: int | None = None,
+        *,
+        advance: int = 0,
+        total: int | None = None,
+        description: str | None = None,
+    ) -> None:
+        del completed, advance, total, description
+
+
 class StepEvent(Struct):
     r"""`ContextVar`-scoped timing and count record emitted when one compute step finishes.
 
@@ -107,18 +131,17 @@ class StepEvent(Struct):
     _ACTIVE: ClassVar[ContextVar[Callable[[StepEvent], None] | None]] = ContextVar(
         "plong_active_step_listener", default=None
     )
+    _PROGRESS: ClassVar[ContextVar[Callable[[str, int | None, str, bool], AbstractContextManager[Any]] | None]] = (
+        ContextVar("plong_active_progress_factory", default=None)
+    )
+    _NOOP: ClassVar[_NoopProgress] = _NoopProgress()
 
     step: str
     elapsed_s: float
     metrics: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        r"""Convert this timing record into a plain JSON-serializable dictionary.
-
-        Returns:
-            Dictionary with keys `"step"`, `"elapsed_s"` (rounded to 6 decimal places), and
-            `"metrics"`.
-        """
+        r"""Convert this timing record into a plain JSON-serializable dictionary."""
         return {
             "step": self.step,
             "elapsed_s": round(self.elapsed_s, 6),
@@ -127,17 +150,33 @@ class StepEvent(Struct):
 
     @classmethod
     @contextmanager
-    def listen(cls, callback: Callable[[StepEvent], None] | None) -> Generator[None]:
-        r"""Bind `callback` as the active step-event listener within this `with` block.
-
-        Propagates automatically across nested tool calls and `|` pipe chains, restoring the
-        previous listener on exit.
-        """
-        token = cls._ACTIVE.set(callback)
+    def listen(
+        cls,
+        callback: Callable[[StepEvent], None] | None,
+        *,
+        progress: Callable[[str, int | None, str, bool], AbstractContextManager[Any]] | None = None,
+    ) -> Generator[None]:
+        r"""Bind `callback` and optional `progress` factory as active listeners within this `with` block."""
+        tok_cb = cls._ACTIVE.set(callback)
+        tok_pr = cls._PROGRESS.set(progress)
         try:
             yield
         finally:
-            cls._ACTIVE.reset(token)
+            cls._PROGRESS.reset(tok_pr)
+            cls._ACTIVE.reset(tok_cb)
+
+    @classmethod
+    def progress(
+        cls,
+        step: str,
+        *,
+        total: int | None = None,
+        unit: str = "",
+        streaming_stdin: bool = False,
+    ) -> AbstractContextManager[Any]:
+        r"""Open a transient progress scope when an interactive `-V` listener is bound."""
+        factory = cls._PROGRESS.get()
+        return cls._NOOP if factory is None else factory(step, total, unit, streaming_stdin)
 
     @classmethod
     def emit(
@@ -696,7 +735,7 @@ class Archive:
             raise TypeError(
                 f"{type(tool).__name__} is not streamable across independent chunks; call it on a full Batch."
             )
-        out_cls = cast(type[Any], tool.out_type)
+        out_cls = cast(type[Any], tool.output_type)
         if cls.is_stdout(path) or hasattr(path, "write"):
             raw_stream: Any = getattr(sys.stdout, "buffer", sys.stdout) if cls.is_stdout(path) else path
             counter = _CountingBinaryWriter(raw_stream)
@@ -768,9 +807,7 @@ class Archive:
         return ((np.uint32(1) - (s3 ^ t3)) * (np.uint32(2) - s3)).astype(np.uint8)
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class ReadIngestor:
+class ReadIngestor(Struct):
     r"""Single-sample read and assembly-graph ingestion for plasmid assembly.
 
     Supports single-end and auto-interleaved paired-end [FASTQ](https://en.wikipedia.org/wiki/FASTQ_format),
@@ -819,7 +856,7 @@ class ReadIngestor:
             eff = fallback
         if not isinstance(eff, (str, Path)) or Archive.is_stdin(eff):
             return b"stdin"
-        stem, _ = _BaseIO.strip_compression(Path(eff).name)
+        stem, _ = BioIO.strip_compression(Path(eff).name)
         lower = stem.lower()
         for ext in cls.READ_SUFFIXES:
             if lower.endswith(ext):
@@ -837,7 +874,6 @@ class ReadIngestor:
         if len(reads) == 0:
             return reads
         infos = reads.infos
-        long_bit = np.uint32(ReadInfo.IS_LONG.pack(1))
         should_long = force or (
             not bool(reads.is_long_mask.any())
             and reads.n_pairs == 0
@@ -845,29 +881,25 @@ class ReadIngestor:
         )
         changed = False
         if should_long and not bool(reads.is_long_mask.all()):
-            infos = infos | long_bit
+            infos = infos | np.uint32(ReadInfo.IS_LONG.pack(1))
             changed = True
         unk_mask = ReadInfo.CHEMISTRY.extract_array(infos) == np.uint32(ReadChemistry.UNKNOWN)
         if bool(np.any(unk_mask)):
-            is_long_arr = (infos & long_bit) != np.uint32(0)
+            is_long_arr = ReadInfo.IS_LONG.extract_array(infos) != np.uint32(0)
             unk_long = unk_mask & is_long_arr
             long_chem = ReadChemistry.ONT
             if bool(np.any(unk_long)):
                 sub = reads[unk_long][:2_000]
                 if len(sub.quals) > 0 and not bool(np.all(sub.quals == sub.quals[0])):
-                    med_err = float(np.median(sub.expected_errors / np.maximum(sub.lengths.astype(np.float32), 1.0)))
+                    med_err = float(np.median(sub.expected_errors() / np.maximum(sub.lengths.astype(np.float32), 1.0)))
                     long_chem = (
                         ReadChemistry.PACBIO_HIFI
                         if med_err <= 0.002
                         else (ReadChemistry.ONT_DUPLEX if med_err <= 0.006 else ReadChemistry.ONT)
                     )
-            clear_c = np.uint32(~ReadInfo.CHEMISTRY.mask & 0xFFFFFFFF)
-            chem_bits = np.where(
-                is_long_arr,
-                np.uint32(ReadInfo.CHEMISTRY.pack(int(long_chem))),
-                np.uint32(ReadInfo.CHEMISTRY.pack(int(ReadChemistry.ILLUMINA))),
-            )
-            stamped = (infos & clear_c) | chem_bits
+            clear_c = np.uint32(ReadInfo.CHEMISTRY.mask) ^ np.uint32(0xFFFFFFFF)
+            chem_vals = np.where(is_long_arr, np.uint32(int(long_chem)), np.uint32(int(ReadChemistry.ILLUMINA)))
+            stamped = (infos & clear_c) | ReadInfo.CHEMISTRY.pack_array(chem_vals)
             infos = (
                 stamped if bool(np.all(unk_mask)) else np.where(unk_mask, stamped, infos).astype(np.uint32, copy=False)
             )
@@ -997,7 +1029,7 @@ class ReadIngestor:
                     return None, self._prepare_chunk(batch, force_long=force_long, trim=trim)
                 raise TypeError(f"Expected Assemblies, Reads, or Seqs `.bacz` input, got {type(loaded).__name__}.")
             if BioIO.sniff_bytes(peek, fallback=fallback) is BioFormat.GFA:
-                return BioIO.read_assemblies(stream, fmt=BioFormat.GFA), None
+                return BioIO.read(stream, Assemblies, fmt=BioFormat.GFA), None
             reads = self.read_from_stream(
                 stream,
                 source=source,

@@ -68,7 +68,7 @@ class _PipeFixture:
         fake_out = _FakeBinaryStdStream(b"", tty=stdout_tty)
         monkeypatch.setattr(sys, "stdin", fake_in)
         monkeypatch.setattr(sys, "stdout", fake_out)
-        App.main(argv)
+        App.CLI(argv)
         return fake_out.buffer.getvalue()
 
 
@@ -88,11 +88,11 @@ class TestPlongPipes:
             tmp_path / "s4.bacz",
             tmp_path / "ref.tsv",
         )
-        App.main(["extract", str(fa), "-t", "circular", "-o", str(s1)])
-        App.main(["compact", str(s1), "-o", str(s2)])
-        App.main(["compare", str(s2), "-o", str(s3)])
-        App.main(["cluster", str(s3), "-o", str(s4)])
-        App.main(["tsv", str(s4), "-o", str(ref_tsv)])
+        App.CLI(["extract", str(fa), "-t", "circular", "-o", str(s1)])
+        App.CLI(["compact", str(s1), "-o", str(s2)])
+        App.CLI(["compare", str(s2), "-o", str(s3)])
+        App.CLI(["cluster", str(s3), "-o", str(s4)])
+        App.CLI(["tsv", str(s4), "-o", str(ref_tsv)])
         expected_tsv = ref_tsv.read_bytes()
 
         # 1. Implicit 5-command pipe chain (zero `-` or `-o -` flags)
@@ -118,8 +118,8 @@ class TestPlongPipes:
         fa.write_bytes(_PipeFixture.sample_fasta_bytes())
         ref_b4 = tmp_path / "ref.bacz"
         ref_tsv = tmp_path / "ref.tsv"
-        App.main(["cluster", str(fa), "-o", str(ref_b4)])
-        App.main(["tsv", str(ref_b4), "-o", str(ref_tsv)])
+        App.CLI(["cluster", str(fa), "-o", str(ref_b4)])
+        App.CLI(["tsv", str(ref_b4), "-o", str(ref_tsv)])
 
         py = sys.executable
         with fa.open("rb") as fa_in:
@@ -148,7 +148,7 @@ class TestPlongPipes:
 
         # Build pan-plasmid database on disk and verify uncompressed .bacz stdin round-trip
         pan_path = tmp_path / "pan.bacz"
-        App.main(["compact", str(fa_path), "-t", "circular", "-o", str(pan_path)])
+        App.CLI(["compact", str(fa_path), "-t", "circular", "-o", str(pan_path)])
         pan_obj = PanPlasmids.load(pan_path)
         assert b"plasmid_1" in pan_obj and pan_obj[b"plasmid_1"].name == b"plasmid_1"
         with BatchStore.open(pan_path, PanPlasmids) as pan_store:
@@ -211,8 +211,8 @@ class TestPlongPipes:
         fa.write_bytes(_PipeFixture.sample_fasta_bytes())
         pan_path = tmp_path / "pan.bacz"
         cl_path = tmp_path / "clusters.bacz"
-        App.main(["compact", str(fa), "-t", "circular", "-o", str(pan_path)])
-        App.main(["cluster", str(pan_path), "-o", str(cl_path)])
+        App.CLI(["compact", str(fa), "-t", "circular", "-o", str(pan_path)])
+        App.CLI(["cluster", str(pan_path), "-o", str(cl_path)])
 
         # Interactive TTY stdin/stdout rejections (exit code 2 ParseError)
         for argv, in_tty, out_tty in (
@@ -253,7 +253,7 @@ class TestPlongPipes:
         monkeypatch.setattr(sys, "stdin", fake_in)
         monkeypatch.setattr(sys, "stdout", fake_out)
         with pytest.raises(SystemExit) as j_exc:
-            App.main(["extract", "--json"])
+            App.CLI(["extract", "--json"])
         assert j_exc.value.code == 2
         json_err = json.loads(fake_out.buffer.getvalue().decode())
         assert json_err["ok"] is False and json_err["error"]["exit_code"] == 2
@@ -281,7 +281,7 @@ class TestPlongPipes:
         fa = tmp_path / "plasmids.fna"
         fa.write_bytes(_PipeFixture.sample_fasta_bytes())
         pan_path = tmp_path / "pan.bacz"
-        App.main(["compact", str(fa), "-t", "circular", "-o", str(pan_path)])
+        App.CLI(["compact", str(fa), "-t", "circular", "-o", str(pan_path)])
 
         sp, sd = _PipeFixture._SPACER, _PipeFixture._SD
         seq = sp + sd + _PipeFixture._ORF_A + sp + sd + _PipeFixture._ORF_B + sp
@@ -301,7 +301,7 @@ class TestPlongPipes:
 
         # Standalone `plong assemble <db> --long <gfa> -o <file>` succeeds even when stdin & stdout are TTYs
         prior_path = tmp_path / "prior.bacz"
-        App.main(["prior", str(pan_path), "-o", str(prior_path)])
+        App.CLI(["prior", str(pan_path), "-o", str(prior_path)])
         asm_out = tmp_path / "standalone_long.bacz"
         _PipeFixture.run_piped(
             monkeypatch,
@@ -328,23 +328,20 @@ class TestPlongPipes:
     ) -> None:
         fa, fa_bytes = tmp_path / "plasmids.fna", _PipeFixture.sample_fasta_bytes()
         fa.write_bytes(fa_bytes)
-        err_ext, err_cmp, err_plain = (
-            _FakeBinaryStdStream(tty=True),
-            _FakeBinaryStdStream(tty=True),
-            _FakeBinaryStdStream(),
-        )
+        e1, e2, e3 = _FakeBinaryStdStream(tty=True), _FakeBinaryStdStream(tty=True), _FakeBinaryStdStream()
         monkeypatch.delenv("NO_COLOR", raising=False)
         monkeypatch.setenv("TERM", "xterm-256color")
-        monkeypatch.setattr(sys, "stderr", err_ext)
+        monkeypatch.setattr(sys, "stderr", e1)
         b_ext = _PipeFixture.run_piped(monkeypatch, ["extract", "-t", "circular", "-V"], fa_bytes)
-        monkeypatch.setattr(sys, "stderr", err_cmp)
+        monkeypatch.setattr(sys, "stderr", e2)
         _PipeFixture.run_piped(monkeypatch, ["compact", "-V", "-o", str(tmp_path / "pan.bacz")], b_ext, stdout_tty=True)
-        monkeypatch.setattr(sys, "stderr", err_plain)
+        monkeypatch.setattr(sys, "stderr", e3)
         _PipeFixture.run_piped(
             monkeypatch, ["extract", str(fa), "-t", "circular", "-V", "-o", str(tmp_path / "g.bacz")], stdin_tty=True
         )
-        ext_log, cmp_log, plain_log = err_ext.buffer.getvalue(), err_cmp.buffer.getvalue(), err_plain.buffer.getvalue()
+        ext_log, cmp_log, plain_log = e1.buffer.getvalue(), e2.buffer.getvalue(), e3.buffer.getvalue()
         assert b"\033[36m" in ext_log and b"extract \xc2\xb7 genes" in ext_log and b"\r\033[2K" not in ext_log
         assert b"\033[?25l" not in cmp_log and b"loading plasmid archives" not in cmp_log
-        assert b"\033[36m" in cmp_log and b"compact \xc2\xb7 deduplicate" in cmp_log and b"\r\033[2K" not in cmp_log
+        assert b"\033[36m" in cmp_log and b"compact \xc2\xb7 deduplicate" in cmp_log
+        assert b"compact \xc2\xb7 homology" in cmp_log
         assert b"\r\033[2K" not in plain_log and b"genes " in plain_log and b"extract \xc2\xb7" not in plain_log

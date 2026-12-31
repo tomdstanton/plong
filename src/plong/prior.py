@@ -2,7 +2,9 @@ r"""Precomputed pan-gene neighborhood priors ([`PanPriors`][plong.prior.PanPrior
 
 Compiles a [`PanPlasmids`][plong.compact.PanPlasmids] pan-plasmid database into a compact,
 `.bacz`-serializable orthologous-family synteny prior scaled to full PLSDB cohorts (50,000+
-plasmids) without storing `CodonDeltas` or per-plasmid coordinate tapes:
+plasmids) without storing per-plasmid coordinate tapes or pairwise homology matrices, while
+retaining deduplicated [`CodonDeltas`][baclib.seq.codons.CodonDeltas] coding alleles for
+nucleotide-level indel polishing:
 
 1. **Orthologous family collapse**: clusters proteins on $H \ge \text{min\_similarity}$ via
    [Leiden](https://en.wikipedia.org/wiki/Leiden_algorithm) CPM (`PanPlasmids.collapse_groups`),
@@ -24,19 +26,36 @@ from io import BufferedIOBase, RawIOBase
 from typing import IO, Any, ClassVar, Self
 
 import numpy as np
+from baclib.bitfield import BitField, BitPacked
+from baclib.client.seqhub import ProteinAnnotations
 from baclib.graph.clustering import LeidenClusterer
 from baclib.graph.models import Graphs
 from baclib.hashing import KeyedBase
-from baclib.io.tsv import TsvWriter
+from baclib.io.tabular import TabularWriter
 from baclib.math.sparse import CSRMatrix, PlusTimes
 from baclib.pipeline import Tool
+from baclib.seq.codons import CodonDeltas
 from baclib.seq.models import Seq, Seqs
 from baclib.struct import Column, RaggedBatch, View
 from baclib.types import Types
 
+from plong._ann import _Annotations
 from plong._native.prior import NativePrior
 from plong.compact import PanPlasmids
 from plong.io import StepEvent
+
+
+class PriorEdge(BitPacked, total_bits=32):
+    r"""32-bit bit-packed pan-gene synteny transition word (`TARGET_FAMILY`, `SRC_3P`, `TGT_3P`).
+
+    Packs the 30-bit target orthologous family index alongside 1-bit source exit (`0 = 5'`,
+    `1 = 3'`) and target entry (`0 = 5'`, `1 = 3'`) pole flags into a single `uint32` word.
+    """
+
+    __slots__ = ()
+    TARGET_FAMILY = BitField(shift=0, width=30)
+    SRC_3P = BitField(shift=30, width=1)
+    TGT_3P = BitField(shift=31, width=1)
 
 
 class PanPrior(View["PanPriors"]):
@@ -79,22 +98,10 @@ class PanPrior(View["PanPriors"]):
         return self._batch.comm_top_weights[self._index]
 
     @property
-    def src_ends(self) -> Types.UInt8Array:
-        r"""Zero-copy source pole bits (`0 = 5'`, `1 = 3'`) for outgoing transitions."""
+    def edges(self) -> Types.UInt32Array:
+        r"""Zero-copy packed [`PriorEdge`][plong.prior.PriorEdge] words for outgoing transitions."""
         off = int(self._batch.offsets[self._index])
-        return self._batch.src_ends[off : off + int(self._batch.lengths[self._index])]
-
-    @property
-    def target_families(self) -> Types.UInt32Array:
-        r"""Zero-copy target orthologous family indices for outgoing transitions."""
-        off = int(self._batch.offsets[self._index])
-        return self._batch.target_families[off : off + int(self._batch.lengths[self._index])]
-
-    @property
-    def target_ends(self) -> Types.UInt8Array:
-        r"""Zero-copy target entry pole bits (`0 = 5'`, `1 = 3'`) for outgoing transitions."""
-        off = int(self._batch.offsets[self._index])
-        return self._batch.target_ends[off : off + int(self._batch.lengths[self._index])]
+        return self._batch.edges[off : off + int(self._batch.lengths[self._index])]
 
     @property
     def collinear_scores(self) -> Types.Float32Array:
@@ -145,29 +152,29 @@ class PanPriors(RaggedBatch[PanPrior], KeyedBase):
         specificity_3p: Empirical-Bayes pole specificity $\psi(3') \in [0, 1]$.
         comm_top_ids: Fixed `(F, 4)` array of top pan-community IDs (`-1` when unused).
         comm_top_weights: Fixed `(F, 4)` array of L2-normalized pan-community weights.
-        src_ends: Ragged source pole bits (`0 = 5'`, `1 = 3'`).
-        target_families: Ragged target orthologous family indices.
-        target_ends: Ragged target entry pole bits (`0 = 5'`, `1 = 3'`).
+        edges: Ragged 32-bit [`PriorEdge`][plong.prior.PriorEdge] transition words (`TARGET_FAMILY`,
+            `SRC_3P`, `TGT_3P`).
         collinear_scores: Ragged collinear multi-hop log-odds scores.
         inverted_scores: Ragged attenuated inverted multi-hop log-odds scores.
         mean_gaps_bp: Ragged empirical mean physical bp gaps.
         std_gaps_bp: Ragged empirical bp-gap standard deviations.
         offsets: Per-family start offsets into ragged transition arrays.
         lengths: Per-family transition counts.
-        meta: Shared 3-element `int64` metadata `[num_source_plasmids, num_communities, max_hops]`.
+        alleles: Shared lossless [`CodonDeltas`][baclib.seq.codons.CodonDeltas] coding alleles
+            retained from the compiled cohort for indel-only database polishing.
+        meta: Shared 4-element `int64` metadata
+            `[num_source_plasmids, num_communities, max_hops, max_source_plasmid_bp]`.
     """
 
     COMM_WIDTH: ClassVar[int] = 4
     _ragged_fields: ClassVar[tuple[str, ...]] = (
-        "src_ends",
-        "target_families",
-        "target_ends",
+        "edges",
         "collinear_scores",
         "inverted_scores",
         "mean_gaps_bp",
         "std_gaps_bp",
     )
-    _shared_fields: ClassVar[tuple[str, ...]] = ("meta",)
+    _shared_fields: ClassVar[tuple[str, ...]] = ("alleles", "meta", "annotations")
     _key_field: ClassVar[str] = "names"
     _key_skip_empty: ClassVar[bool] = True
 
@@ -183,16 +190,16 @@ class PanPriors(RaggedBatch[PanPrior], KeyedBase):
     specificity_3p: Types.Float32Array = field(default_factory=lambda: Types.EMPTY_F32)
     comm_top_ids: Types.Int32Array[int, int] = field(default_factory=lambda: np.empty((0, 4), dtype=np.int32))
     comm_top_weights: Types.Float32Array[int, int] = field(default_factory=lambda: np.empty((0, 4), dtype=np.float32))
-    src_ends: Types.UInt8Array = field(default_factory=lambda: Types.EMPTY_U8)
-    target_families: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
-    target_ends: Types.UInt8Array = field(default_factory=lambda: Types.EMPTY_U8)
+    edges: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
     collinear_scores: Types.Float32Array = field(default_factory=lambda: Types.EMPTY_F32)
     inverted_scores: Types.Float32Array = field(default_factory=lambda: Types.EMPTY_F32)
     mean_gaps_bp: Types.Float32Array = field(default_factory=lambda: Types.EMPTY_F32)
     std_gaps_bp: Types.Float32Array = field(default_factory=lambda: Types.EMPTY_F32)
     offsets: Types.Int32Array = field(default_factory=lambda: Types.EMPTY_I32)
     lengths: Types.Int32Array = field(default_factory=lambda: Types.EMPTY_I32)
-    meta: Types.Int64Array = field(default_factory=lambda: np.zeros(3, dtype=np.int64))
+    alleles: CodonDeltas = field(default_factory=CodonDeltas.empty)
+    meta: Types.Int64Array = field(default_factory=lambda: np.zeros(4, dtype=np.int64))
+    annotations: ProteinAnnotations = field(default_factory=ProteinAnnotations.empty)
 
     def __post_init__(self) -> None:
         w = self.COMM_WIDTH
@@ -205,9 +212,13 @@ class PanPriors(RaggedBatch[PanPrior], KeyedBase):
         if self.comm_top_weights.shape[1] != w:
             raise ValueError(f"PanPriors.comm_top_weights must have shape (F, {w}), got {self.comm_top_weights.shape}.")
         if len(self.meta) == 0:
-            object.__setattr__(self, "meta", np.zeros(3, dtype=np.int64))
-        elif len(self.meta) != 3:
-            raise ValueError(f"PanPriors.meta must have length 3, got {len(self.meta)}.")
+            object.__setattr__(self, "meta", np.zeros(4, dtype=np.int64))
+        elif len(self.meta) != 4:
+            raise ValueError(f"PanPriors.meta must have length 4, got {len(self.meta)}.")
+        if len(self.annotations) not in (0, len(self.names)):
+            raise ValueError(
+                f"PanPriors.annotations length ({len(self.annotations)}) must match families ({len(self.names)})."
+            )
         super().__post_init__()
 
     @classmethod
@@ -217,7 +228,7 @@ class PanPriors(RaggedBatch[PanPrior], KeyedBase):
         return cls(
             comm_top_ids=np.empty((0, w), dtype=np.int32),
             comm_top_weights=np.empty((0, w), dtype=np.float32),
-            meta=np.zeros(3, dtype=np.int64),
+            meta=np.zeros(4, dtype=np.int64),
         )
 
     @property
@@ -229,6 +240,11 @@ class PanPriors(RaggedBatch[PanPrior], KeyedBase):
     def num_transitions(self) -> int:
         r"""Total number of stored multi-hop transitions across active families."""
         return int(np.sum(self.lengths, dtype=np.int64)) if len(self) > 0 else 0
+
+    @property
+    def num_alleles(self) -> int:
+        r"""Number of deduplicated coding DNA alleles stored in `alleles`."""
+        return len(self.alleles)
 
     @property
     def num_source_plasmids(self) -> int:
@@ -244,6 +260,11 @@ class PanPriors(RaggedBatch[PanPrior], KeyedBase):
     def max_hops(self) -> int:
         r"""Maximum multi-hop window $H$ used to build transitions."""
         return int(self.meta[2]) if len(self.meta) >= 3 else 0
+
+    @property
+    def max_source_plasmid_bp(self) -> int:
+        r"""Maximum plasmid length in bp across the compiled pan-plasmid cohort."""
+        return int(self.meta[3]) if len(self.meta) >= 4 else 0
 
 
 class PriorBuilder(Tool[PanPlasmids, PanPriors]):
@@ -384,18 +405,20 @@ class PriorBuilder(Tool[PanPlasmids, PanPriors]):
         """
         t0 = time.perf_counter()
         m_pl = len(pan)
+        max_bp = int(np.max(pan.lengths_bp)) if m_pl > 0 else 0
         if m_pl == 0 or pan.total_nodes == 0 or pan.num_proteins == 0:
-            out = PanPriors.empty().replace(meta=np.array([m_pl, 0, int(self.max_hops)], dtype=np.int64))
+            out = PanPriors.empty().replace(meta=np.array([m_pl, 0, int(self.max_hops), max_bp], dtype=np.int64))
             StepEvent.emit("transitions", t0, {"n_plasmids": m_pl, "n_families": 0, "n_transitions": 0})
             return out
 
         t_col = time.perf_counter()
-        rep_per_node = pan.collapse_groups(float(self.min_similarity))
+        rep_per_prot = pan.protein_cluster_reps(float(self.min_similarity))
+        act_pids = pan.active_protein_ids
+        rep_per_node = rep_per_prot[act_pids]
         uniq_reps, occ_fam_i64 = np.unique(rep_per_node, return_inverse=True)
         n_fam = len(uniq_reps)
         occ_fam = occ_fam_i64.astype(np.uint32, copy=False)
 
-        act_pids = pan.active_protein_ids
         prot_to_fam = np.full(pan.num_proteins, -1, dtype=np.int32)
         prot_to_fam[act_pids] = occ_fam.astype(np.int32, copy=False)
         valid_p = prot_to_fam >= 0
@@ -443,9 +466,7 @@ class PriorBuilder(Tool[PanPlasmids, PanPriors]):
             ent_3p,
             spec_5p,
             spec_3p,
-            src_ends,
-            tgt_fams,
-            tgt_ends,
+            edges,
             col_scores,
             inv_scores,
             mean_gaps,
@@ -468,6 +489,26 @@ class PriorBuilder(Tool[PanPlasmids, PanPriors]):
             shrinkage_tau=float(self.shrinkage_tau),
             max_transitions_per_pole=int(self.max_transitions_per_pole),
         )
+        if len(pan.alleles) == 0 or pan.total_nodes == 0:
+            priors_alleles = CodonDeltas.empty()
+        else:
+            used_aids = np.unique(pan.active_allele_ids)
+            if len(used_aids) == len(pan.alleles):
+                priors_alleles = pan.alleles
+            else:
+                sub_al = pan.alleles[used_aids.astype(np.int32)]
+                if len(sub_al) == 0:
+                    priors_alleles = CodonDeltas.empty()
+                else:
+                    used_kf, inv_kf = np.unique(sub_al.keyframe_ids, return_inverse=True)
+                    priors_alleles = sub_al.replace(
+                        keyframe_ids=inv_kf.astype(np.uint32),
+                        keyframes=sub_al.keyframes[used_kf.astype(np.int32)],
+                    )
+
+        fam_annotations = _Annotations.collapse_for_families(
+            pan.annotations, prot_to_fam, uniq_reps.astype(np.uint32), fam_names
+        )
         out = PanPriors(
             names=fam_names,
             proteins=rep_proteins,
@@ -481,16 +522,16 @@ class PriorBuilder(Tool[PanPlasmids, PanPriors]):
             specificity_3p=spec_3p,
             comm_top_ids=comm_ids,
             comm_top_weights=comm_wts,
-            src_ends=src_ends,
-            target_families=tgt_fams,
-            target_ends=tgt_ends,
+            edges=edges,
             collinear_scores=col_scores,
             inverted_scores=inv_scores,
             mean_gaps_bp=mean_gaps,
             std_gaps_bp=std_gaps,
             offsets=offsets,
             lengths=lengths,
-            meta=np.array([m_pl, n_comm, int(self.max_hops)], dtype=np.int64),
+            alleles=priors_alleles,
+            meta=np.array([m_pl, n_comm, int(self.max_hops), max_bp], dtype=np.int64),
+            annotations=fam_annotations,
         )
         StepEvent.emit(
             "transitions",
@@ -504,7 +545,7 @@ class PriorBuilder(Tool[PanPlasmids, PanPriors]):
         return out
 
 
-class PanPriorsTsvWriter(TsvWriter[PanPrior, PanPriors]):
+class PanPriorsTsvWriter(TabularWriter[PanPrior, PanPriors]):
     r"""TSV writer for [`PanPriors`][plong.prior.PanPriors] archives supporting `families` and `transitions` tables."""
 
     DEFAULT_TABLE: ClassVar[str] = "families"
@@ -569,15 +610,28 @@ class PanPriorsTsvWriter(TsvWriter[PanPrior, PanPriors]):
         return self._table
 
     def _default_columns(self, batch: Any = None) -> tuple[str, ...]:
-        return self.TABLES[self._table]
+        base = self.TABLES[self._table]
+        if self._table != "families":
+            return base
+        if batch is None:
+            return ()
+        if isinstance(batch, PanPriors) and _Annotations.num_annotated(batch.annotations) > 0:
+            return (*base, *_Annotations.ANNOTATION_COLS)
+        return base
+
+    def _validate_requested_columns(self, requested: tuple[str, ...], available: tuple[str, ...]) -> None:
+        eff_avail = (
+            (*self.TABLES[self._table], *_Annotations.ANNOTATION_COLS) if self._table == "families" else available
+        )
+        super()._validate_requested_columns(requested, eff_avail)
 
     def _extract_columns(self, batch: PanPriors, names: tuple[str, ...]) -> dict[str, Any]:
         if self._table == "families":
-            return self._extract_families(batch, names)
+            return self._extract_families(batch, names, na_rep=self._na_rep)
         return self._extract_transitions(batch, names)
 
     @staticmethod
-    def _extract_families(batch: PanPriors, names: tuple[str, ...]) -> dict[str, Any]:
+    def _extract_families(batch: PanPriors, names: tuple[str, ...], *, na_rep: bytes = b"NA") -> dict[str, Any]:
         n = len(batch)
         out: dict[str, Any] = {}
         for name in names:
@@ -608,6 +662,7 @@ class PanPriorsTsvWriter(TsvWriter[PanPrior, PanPriors]):
                     out[name] = batch.comm_top_ids[:, 0] if n > 0 else Types.EMPTY_I32
                 case "top_community_weight":
                     out[name] = batch.comm_top_weights[:, 0] if n > 0 else Types.EMPTY_F32
+        out.update(_Annotations.extract_tsv_columns(batch.annotations, n, names, na_rep=na_rep))
         return out
 
     @staticmethod
@@ -626,16 +681,17 @@ class PanPriorsTsvWriter(TsvWriter[PanPrior, PanPriors]):
             return {k: empty_map[k] for k in names}
         s, e = batch.active_bounds
         src_idx = RaggedBatch.expand_offsets_u32(batch.offsets - batch.offsets[0], batch.lengths)
-        src_ends = batch.src_ends[s:e]
-        tgt_fams = batch.target_families[s:e]
-        tgt_ends = batch.target_ends[s:e]
+        ew = batch.edges[s:e]
+        src_ends = PriorEdge.SRC_3P.extract_array(ew)
+        tgt_fams = PriorEdge.TARGET_FAMILY.extract_array(ew)
+        tgt_ends = PriorEdge.TGT_3P.extract_array(ew)
         out: dict[str, Any] = {}
         for name in names:
             match name:
                 case "src_family":
                     out[name] = batch.names[src_idx]
                 case "src_end":
-                    out[name] = np.where(src_ends != np.uint8(0), b"3'", b"5'")
+                    out[name] = np.where(src_ends != np.uint32(0), b"3'", b"5'")
                 case "target_family":
                     if bool(np.all(tgt_fams < np.uint32(len(batch)))):
                         out[name] = batch.names[tgt_fams]
@@ -644,7 +700,7 @@ class PanPriorsTsvWriter(TsvWriter[PanPrior, PanPriors]):
                             [f"fam_{int(t):06d}".encode("ascii") for t in tgt_fams.tolist()], dtype="S"
                         )
                 case "target_end":
-                    out[name] = np.where(tgt_ends != np.uint8(0), b"3'", b"5'")
+                    out[name] = np.where(tgt_ends != np.uint32(0), b"3'", b"5'")
                 case "collinear_score":
                     out[name] = batch.collinear_scores[s:e]
                 case "inverted_score":

@@ -358,29 +358,29 @@ class PlingDatasets:
 
         batches: list[Seqs] = []
         seen: set[str] = set()
+        acc_bytes = np.array([a.encode("ascii") for a in accessions], dtype="S")
         with PlsdbClient() as client:
-            for start in range(0, len(accessions), 150):
-                seqs = client.fetch_seqs(accessions[start : start + 150], allow_missing=True)
+            for start in range(0, len(acc_bytes), 150):
+                try:
+                    seqs = client.fetch_seqs(acc_bytes[start : start + 150])
+                except KeyError, OSError, TimeoutError, RuntimeError:
+                    continue
                 if len(seqs) > 0:
                     batches.append(seqs)
                     for raw_id in seqs.ids.tolist():
                         seen.add(raw_id.decode("utf-8", errors="replace").split()[0])
 
-        raw_chunks: list[bytes] = []
         missing = [acc for acc in accessions if acc not in seen]
         if missing:
             with NcbiNuccoreClient() as ncbi:
-                for acc in missing:
-                    raw = ncbi.fetch_fasta_bytes(acc)
-                    if raw:
-                        raw_chunks.append(raw if raw.endswith(b"\n") else raw + b"\n")
+                batches.append(
+                    ncbi.fetch_seqs(np.array([a.encode("ascii") for a in missing], dtype="S"), truncate_id=False)
+                )
 
         with out_path.open("wb") as fh:
             if batches:
                 merged = batches[0] if len(batches) == 1 else Seqs.concat(batches)
                 FastaWriter(fh).write(merged)
-            for chunk_b in raw_chunks:
-                fh.write(chunk_b)
         return out_path
 
 
@@ -470,7 +470,7 @@ class PhyloEval:
             if tid > 0:
                 label = taxa[tid - 1].decode("utf-8", errors="replace").strip().removesuffix(".fna")
                 host_to_vert[label] = v_idx
-        return host_to_vert, trees.patristic_distances(tips_only=False)
+        return host_to_vert, trees.patristic_distances(tips_only=False).to_dense()
 
     @classmethod
     def host_transfer_counts(
@@ -1126,4 +1126,4 @@ class RunPlingBenchmarks:
 
 
 if __name__ == "__main__":
-    Cli(prog="bench-pling", command=RunPlingBenchmarks, enable_agent_flags=True).run()
+    Cli(prog="bench-pling", command=RunPlingBenchmarks, enable_agent_flags=True)()

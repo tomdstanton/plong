@@ -40,9 +40,11 @@ Examples:
 
 from collections.abc import Sequence
 from dataclasses import field
+from enum import IntEnum
 from typing import Any, ClassVar, Literal, Never, final
 
 import numpy as np
+from baclib.bitfield import BitField, BitPacked
 from baclib.graph.models import Edge, QuotientGraph, QuotientGraphs
 from baclib.seq.assembly import Assemblies, ContigEdge
 from baclib.seq.genome import Genomes
@@ -87,6 +89,61 @@ class PanPoints(Batch[PanPoint]):
     lengths_aa: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
 
 
+class LinkKind(IntEnum):
+    r"""Categorical edge kinds packed into [`TableLinkInfo`][plong.tables.TableLinkInfo]."""
+
+    SYNTENY = 0
+    HOMOLOGY = 1
+    BACKBONE = 2
+    CARGO = 3
+    CONTAIN = 4
+    OUTBREAK = 5
+    OVERLAP = 6
+
+
+class TableLinkInfo(BitPacked, total_bits=8):
+    r"""8-bit packed link metadata (`KIND`, `IS_SECONDARY`, `HAS_ORIENTATION`, `ORIENTATION`)."""
+
+    __slots__ = ()
+    KIND = BitField(shift=0, width=3)
+    IS_SECONDARY = BitField(shift=3, width=1)
+    HAS_ORIENTATION = BitField(shift=4, width=1)
+    ORIENTATION = BitField(shift=5, width=2)
+    _SECONDARY_KINDS: ClassVar[frozenset[LinkKind]] = frozenset((LinkKind.HOMOLOGY, LinkKind.CARGO, LinkKind.CONTAIN))
+    KIND_NAMES: ClassVar[tuple[str, ...]] = (
+        "synteny",
+        "homology",
+        "backbone",
+        "cargo",
+        "contain",
+        "outbreak",
+        "overlap",
+    )
+
+    @classmethod
+    def encode_const(cls, kind: LinkKind, n: int, *, orientations: Types.UInt8Array | None = None) -> Types.UInt8Array:
+        r"""Encode `n` link metadata words of `kind` with optional 2-bit orientation codes."""
+        base = cls.pack(kind=int(kind), is_secondary=int(kind in cls._SECONDARY_KINDS))
+        if orientations is None:
+            return np.full(n, base, dtype=np.uint8)
+        has_o = cls.HAS_ORIENTATION.pack(1)
+        return (np.uint8(base | has_o) | cls.ORIENTATION.pack_array(orientations.astype(np.uint8, copy=False))).astype(
+            np.uint8, copy=False
+        )
+
+    @classmethod
+    def encode_binary(cls, cond: Types.BoolArray, true_kind: LinkKind, false_kind: LinkKind) -> Types.UInt8Array:
+        r"""Encode a boolean mask into `true_kind` / `false_kind` packed words."""
+        t_w = np.uint8(cls.pack(kind=int(true_kind), is_secondary=int(true_kind in cls._SECONDARY_KINDS)))
+        f_w = np.uint8(cls.pack(kind=int(false_kind), is_secondary=int(false_kind in cls._SECONDARY_KINDS)))
+        return np.where(cond, t_w, f_w).astype(np.uint8, copy=False)
+
+    @classmethod
+    def kind_codes(cls, infos: Types.UInt8Array) -> Types.Int8Array:
+        r"""Extract packed [`LinkKind`][plong.tables.LinkKind] codes as zero-copy `int8` dictionary indices."""
+        return cls.KIND.extract_array(infos).view(np.int8)
+
+
 class PanLink(View["PanLinks"]):
     r"""Read-only cursor for one edge in [`PanLinks`][plong.tables.PanLinks]."""
 
@@ -95,8 +152,7 @@ class PanLink(View["PanLinks"]):
     source: Column[int] = Column("sources", int)
     target: Column[int] = Column("targets", int)
     weight: Column[float] = Column("weights", float)
-    kind: Column[bytes] = Column("kinds", bytes)
-    orientation: Column[int] = Column("orientations", int)
+    info: Column[TableLinkInfo] = Column("infos", TableLinkInfo)
 
 
 class PanLinks(Batch[PanLink]):
@@ -105,8 +161,7 @@ class PanLinks(Batch[PanLink]):
     sources: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
     targets: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
     weights: Types.Float32Array = field(default_factory=lambda: Types.EMPTY_F32)
-    kinds: Types.BytesArray = field(default_factory=lambda: Types.EMPTY_BYTES)
-    orientations: Types.UInt8Array = field(default_factory=lambda: Types.EMPTY_U8)
+    infos: Types.UInt8Array = field(default_factory=lambda: Types.EMPTY_U8)
 
 
 class PlasmidPoint(View["PlasmidPoints"]):
@@ -151,7 +206,7 @@ class PlasmidLink(View["PlasmidLinks"]):
     source: Column[int] = Column("sources", int)
     target: Column[int] = Column("targets", int)
     weight: Column[float] = Column("weights", float)
-    kind: Column[bytes] = Column("kinds", bytes)
+    info: Column[TableLinkInfo] = Column("infos", TableLinkInfo)
     backbone_sim: Column[float] = Column("backbone_sims", float)
     containment: Column[float] = Column("containments", float)
     cargo_sim: Column[float] = Column("cargo_sims", float)
@@ -164,28 +219,12 @@ class PlasmidLink(View["PlasmidLinks"]):
 
 
 class PlasmidLinks(Batch[PlasmidLink]):
-    r"""Columnar plasmid similarity edge table paired with [`PlasmidPoints`][plong.tables.PlasmidPoints].
-
-    Attributes:
-        sources: Source vertex indices.
-        targets: Target vertex indices.
-        weights: Primary view edge weights.
-        kinds: Fixed-width edge category labels.
-        backbone_sims: Symmetric backbone similarities.
-        containments: Maximum directional containments.
-        cargo_sims: Collinear cargo similarities.
-        synteny_sims: Collinear synteny fractions.
-        matched_genes: Aligned homologous gene counts.
-        inversions: Strand inversion counts.
-        nt_diffs: Coding nucleotide difference counts.
-        ds: Whole-plasmid synonymous substitution rates.
-        anis: Coding nucleotide identities.
-    """
+    r"""Columnar plasmid similarity edge table paired with [`PlasmidPoints`][plong.tables.PlasmidPoints]."""
 
     sources: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
     targets: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
     weights: Types.Float32Array = field(default_factory=lambda: Types.EMPTY_F32)
-    kinds: Types.BytesArray = field(default_factory=lambda: Types.EMPTY_BYTES)
+    infos: Types.UInt8Array = field(default_factory=lambda: Types.EMPTY_U8)
     backbone_sims: Types.Float32Array = field(default_factory=lambda: Types.EMPTY_F32)
     containments: Types.Float32Array = field(default_factory=lambda: Types.EMPTY_F32)
     cargo_sims: Types.Float32Array = field(default_factory=lambda: Types.EMPTY_F32)
@@ -201,7 +240,6 @@ class PlasmidLinks(Batch[PlasmidLink]):
 class GraphTables:
     r"""Static helpers converting plong `.bacz` archives and quotient graphs into flat node/link tables."""
 
-    _HOMOLOGY_ORIENTATION: ClassVar[int] = 255
     _BACKBONE_CONSERVATION_MIN: ClassVar[float] = 0.50
     _MIN_SPOKE_WEIGHT: ClassVar[float] = 0.10
     _NO_SEQ_ID: ClassVar[int] = 0xFFFFFFFF
@@ -213,16 +251,13 @@ class GraphTables:
     @staticmethod
     def _concat_pan_links(parts: list[PanLinks]) -> PanLinks:
         non_empty = [p for p in parts if len(p) > 0]
-        if not non_empty:
-            return PanLinks.empty()
-        return non_empty[0] if len(non_empty) == 1 else PanLinks.concat(non_empty)
+        return (
+            PanLinks.empty() if not non_empty else (non_empty[0] if len(non_empty) == 1 else PanLinks.concat(non_empty))
+        )
 
     @staticmethod
     def _synteny_pan_links(
-        act_p: Types.UInt32Array,
-        u_loc: Types.Int32Array,
-        v_loc: Types.Int32Array,
-        orient: Types.UInt8Array,
+        act_p: Types.UInt32Array, u_loc: Types.Int32Array, v_loc: Types.Int32Array, orient: Types.UInt8Array
     ) -> PanLinks:
         if len(u_loc) == 0:
             return PanLinks.empty()
@@ -236,15 +271,14 @@ class GraphTables:
             sources=(uniq_k >> np.uint64(34)).astype(np.uint32),
             targets=((uniq_k >> np.uint64(2)) & np.uint64(0xFFFFFFFF)).astype(np.uint32),
             weights=counts.astype(np.float32),
-            kinds=np.full(len(uniq_k), b"synteny", dtype="|S8"),
-            orientations=(uniq_k & np.uint64(3)).astype(np.uint8),
+            infos=TableLinkInfo.encode_const(
+                LinkKind.SYNTENY, len(uniq_k), orientations=(uniq_k & np.uint64(3)).astype(np.uint8)
+            ),
         )
 
     @classmethod
     def _exact_homology_ring_links(
-        cls,
-        act_p: Types.UInt32Array,
-        p_ids: Types.Int32Array,
+        cls, act_p: Types.UInt32Array, p_ids: Types.Int32Array
     ) -> tuple[PanLinks, Types.Int32Array, Types.UInt32Array]:
         order = np.argsort(act_p, kind="stable").astype(np.int32)
         s_p = act_p[order]
@@ -259,8 +293,7 @@ class GraphTables:
             sources=src_c[diff_pl],
             targets=tgt_c[diff_pl],
             weights=np.ones(n_same, dtype=np.float32),
-            kinds=np.full(n_same, b"homology", dtype="|S8"),
-            orientations=np.full(n_same, cls._HOMOLOGY_ORIENTATION, dtype=np.uint8),
+            infos=TableLinkInfo.encode_const(LinkKind.HOMOLOGY, n_same),
         )
         return links, order, s_p
 
@@ -274,8 +307,7 @@ class GraphTables:
             sources=q_src,
             targets=q.edge_targets,
             weights=Edge.WEIGHT.extract_array(q.edge_types).astype(np.float32),
-            kinds=np.full(len(q_src), b"synteny", dtype="|S8"),
-            orientations=np.zeros(len(q_src), dtype=np.uint8),
+            infos=TableLinkInfo.encode_const(LinkKind.SYNTENY, len(q_src)),
         )
 
     @classmethod
@@ -339,8 +371,7 @@ class GraphTables:
             sources=edge_pl,
             targets=(np.uint32(m) + edge_g).astype(np.uint32),
             weights=np.maximum(e_cons, np.float32(cls._MIN_SPOKE_WEIGHT)).astype(np.float32),
-            kinds=np.where(is_bb, b"backbone", b"cargo").astype("|S8"),
-            orientations=np.where(is_bb, np.uint8(0), np.uint8(cls._HOMOLOGY_ORIENTATION)),
+            infos=TableLinkInfo.encode_binary(is_bb, LinkKind.BACKBONE, LinkKind.CARGO),
         )
         return points, links
 
@@ -426,8 +457,7 @@ class GraphTables:
                         sources=u_loc.astype(np.uint32),
                         targets=v_loc.astype(np.uint32),
                         weights=np.ones(len(u_loc), dtype=np.float32),
-                        kinds=np.full(len(u_loc), b"synteny", dtype="|S8"),
-                        orientations=orient,
+                        infos=TableLinkInfo.encode_const(LinkKind.SYNTENY, len(u_loc), orientations=orient),
                     )
                 )
             if include_homology and total_v > 1:
@@ -500,8 +530,7 @@ class GraphTables:
                         sources=rows[keep_h],
                         targets=cols[keep_h],
                         weights=pan.homology.values[keep_h].astype(np.float32),
-                        kinds=np.full(n_h, b"homology", dtype="|S8"),
-                        orientations=np.full(n_h, cls._HOMOLOGY_ORIENTATION, dtype=np.uint8),
+                        infos=TableLinkInfo.encode_const(LinkKind.HOMOLOGY, n_h),
                     )
                 )
         return points, cls._concat_pan_links(link_parts)
@@ -561,8 +590,9 @@ class GraphTables:
                     sources=u_loc.astype(np.uint32),
                     targets=v_loc.astype(np.uint32),
                     weights=np.ones(len(u_loc), dtype=np.float32),
-                    kinds=np.full(len(u_loc), b"synteny", dtype="|S8"),
-                    orientations=Archive.edge_orientations_u8(et),
+                    infos=TableLinkInfo.encode_const(
+                        LinkKind.SYNTENY, len(u_loc), orientations=Archive.edge_orientations_u8(et)
+                    ),
                 )
             )
         if include_homology and total_v > 1:
@@ -590,8 +620,7 @@ class GraphTables:
                                 sources=occ_u[diff_h].astype(np.uint32),
                                 targets=occ_v[diff_h].astype(np.uint32),
                                 weights=h_vals[keep_h][diff_h].astype(np.float32),
-                                kinds=np.full(n_xh, b"homology", dtype="|S8"),
-                                orientations=np.full(n_xh, cls._HOMOLOGY_ORIENTATION, dtype=np.uint8),
+                                infos=TableLinkInfo.encode_const(LinkKind.HOMOLOGY, n_xh),
                             )
                         )
         return points, cls._concat_pan_links(link_parts)
@@ -736,11 +765,11 @@ class GraphTables:
                 )
                 is_a = asym[keep]
                 weights = np.where(is_a, dec.containments[keep], dec.backbone_sims[keep]).astype(np.float32)
-                kinds = np.where(is_a, b"contain", b"backbone").astype("|S8")
+                infos = TableLinkInfo.encode_binary(is_a, LinkKind.CONTAIN, LinkKind.BACKBONE)
             elif mode == "cargo":
                 keep = dec.cargo_sims >= np.float32(eff_sim)
                 weights = dec.cargo_sims[keep].astype(np.float32)
-                kinds = np.full(int(np.count_nonzero(keep)), b"cargo", dtype="|S8")
+                infos = TableLinkInfo.encode_const(LinkKind.CARGO, int(np.count_nonzero(keep)))
             else:
                 keep = (comparisons.matched_genes >= np.uint32(1)) & (
                     div.nt_diffs <= np.uint32(max(0, int(max_nt_diffs)))
@@ -748,7 +777,7 @@ class GraphTables:
                 if min_similarity is not None:
                     keep &= np.isfinite(div.anis) & (div.anis >= np.float32(eff_sim))
                 weights = np.nan_to_num(div.anis[keep], nan=0.0).astype(np.float32)
-                kinds = np.full(int(np.count_nonzero(keep)), b"outbreak", dtype="|S8")
+                infos = TableLinkInfo.encode_const(LinkKind.OUTBREAK, int(np.count_nonzero(keep)))
 
             src = comparisons.query_indices[keep].astype(np.uint32, copy=False)
             tgt = comparisons.target_indices[keep].astype(np.uint32, copy=False)
@@ -757,7 +786,7 @@ class GraphTables:
                     sources=src,
                     targets=tgt,
                     weights=weights,
-                    kinds=kinds,
+                    infos=infos,
                     backbone_sims=dec.backbone_sims[keep],
                     containments=dec.containments[keep],
                     cargo_sims=dec.cargo_sims[keep],
@@ -776,13 +805,14 @@ class GraphTables:
         lbl = pl.names if len(pl) == m else np.array([f"plasmid_{i}".encode() for i in range(m)], dtype="S")
         bp = pl.lengths_bp if len(pl) == m else np.zeros(m, dtype=np.int64)
         gc = pl.gene_counts if len(pl) == m else np.zeros(m, dtype=np.uint32)
-        circ = pl.circular.astype(np.uint8) if len(pl) == m else np.zeros(m, dtype=np.uint8)
+        circ = (pl.circular if len(pl) == m else np.zeros(m, dtype=np.bool_)).view(np.uint8)
         bbm = pl.backbone_masses if len(pl) == m else np.zeros(m, dtype=np.float32)
         neg1 = np.full(m, -1, dtype=np.int32)
-        z_u8 = np.zeros(m, dtype=np.uint8)
-        return PlasmidPoints(
-            np.arange(m, dtype=np.uint32), lbl, bp, gc, circ, bbm, degrees, neg1, neg1, neg1, z_u8
-        ), links
+        roles = np.zeros(m, dtype=np.uint8)
+        return (
+            PlasmidPoints(np.arange(m, dtype=np.uint32), lbl, bp, gc, circ, bbm, degrees, neg1, neg1, neg1, roles),
+            links,
+        )
 
     @classmethod
     def from_clusters(
@@ -830,14 +860,14 @@ class GraphTables:
                 keep = prim | sec
                 is_sec = sec[keep]
                 weights = np.where(is_sec, ed.containments[keep], ed.backbone_sims[keep]).astype(np.float32)
-                kinds = np.where(is_sec, b"contain", b"backbone").astype("|S8")
+                infos = TableLinkInfo.encode_binary(is_sec, LinkKind.CONTAIN, LinkKind.BACKBONE)
             elif mode == "subtypes":
                 prim = same_s & (~is_asym) & (ed.backbone_sims > np.float32(0.0))
                 sec = same_c & (~same_s) & (ed.backbone_sims >= np.float32(0.25))
                 keep = prim | sec
                 is_sec = sec[keep]
                 weights = ed.backbone_sims[keep].astype(np.float32)
-                kinds = np.where(is_sec, b"contain", b"backbone").astype("|S8")
+                infos = TableLinkInfo.encode_binary(is_sec, LinkKind.CONTAIN, LinkKind.BACKBONE)
             else:
                 prim = same_o
                 sec = same_s & (~same_o)
@@ -846,7 +876,7 @@ class GraphTables:
                 weights = np.where(is_sec, ed.backbone_sims[keep], np.nan_to_num(ed.anis[keep], nan=1.0)).astype(
                     np.float32
                 )
-                kinds = np.where(is_sec, b"cargo", b"outbreak").astype("|S8")
+                infos = TableLinkInfo.encode_binary(is_sec, LinkKind.CARGO, LinkKind.OUTBREAK)
 
             src = ed.sources[keep].astype(np.uint32, copy=False)
             tgt = ed.targets[keep].astype(np.uint32, copy=False)
@@ -855,7 +885,7 @@ class GraphTables:
                     sources=src,
                     targets=tgt,
                     weights=weights,
-                    kinds=kinds,
+                    infos=infos,
                     backbone_sims=ed.backbone_sims[keep],
                     containments=ed.containments[keep],
                     cargo_sims=ed.cargo_sims[keep],
@@ -874,7 +904,7 @@ class GraphTables:
         lbl = pl.names if len(pl) == m else np.array([f"plasmid_{i}".encode() for i in range(m)], dtype="S")
         bp = pl.lengths_bp if len(pl) == m else np.zeros(m, dtype=np.int64)
         gc = pl.gene_counts if len(pl) == m else np.zeros(m, dtype=np.uint32)
-        circ = pl.circular.astype(np.uint8) if len(pl) == m else np.zeros(m, dtype=np.uint8)
+        circ = (pl.circular if len(pl) == m else np.zeros(m, dtype=np.bool_)).view(np.uint8)
         bbm = pl.backbone_masses if len(pl) == m else np.zeros(m, dtype=np.float32)
         pts = PlasmidPoints(
             ids=np.arange(m, dtype=np.uint32),
@@ -936,12 +966,12 @@ class GraphTables:
             np.maximum(dec.backbone_sims[keep], hits.query_coverages[keep]),
             np.maximum(dec.cargo_sims[keep], np.float32(0.10)),
         ).astype(np.float32)
-        kinds = np.where(is_pl, b"backbone", b"cargo").astype("|S8")
+        infos = TableLinkInfo.encode_binary(is_pl, LinkKind.BACKBONE, LinkKind.CARGO)
         links = PlasmidLinks(
             sources=src,
             targets=tgt,
             weights=weights,
-            kinds=kinds,
+            infos=infos,
             backbone_sims=dec.backbone_sims[keep],
             containments=hits.query_coverages[keep],
             cargo_sims=dec.cargo_sims[keep],
@@ -967,9 +997,7 @@ class GraphTables:
         gene_counts = np.concatenate([hits.query_gene_counts[keep][first_q], t.gene_counts[hit_t]]).astype(
             np.uint32, copy=False
         )
-        circular = np.concatenate(
-            [hits.query_circular[keep][first_q].astype(np.uint8), t.circular[hit_t].astype(np.uint8)]
-        ).astype(np.uint8, copy=False)
+        circular = np.concatenate([hits.query_circular[keep][first_q], t.circular[hit_t]]).view(np.uint8)
         bb_masses = np.concatenate([np.zeros(n_q, dtype=np.float32), t.backbone_masses[hit_t]]).astype(
             np.float32, copy=False
         )
@@ -1051,8 +1079,11 @@ class GraphTables:
                 sources=u_arr[keep],
                 targets=v_arr[keep],
                 weights=ov[keep],
-                kinds=np.full(int(np.count_nonzero(keep)), b"overlap", dtype="|S8"),
-                orientations=((sr[keep] << np.uint8(1)) | tr[keep]).astype(np.uint8),
+                infos=TableLinkInfo.encode_const(
+                    LinkKind.OVERLAP,
+                    int(np.count_nonzero(keep)),
+                    orientations=((sr[keep] << np.uint8(1)) | tr[keep]).astype(np.uint8),
+                ),
             )
             if bool(np.any(keep))
             else PanLinks.empty()

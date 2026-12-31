@@ -13,8 +13,9 @@ from plong.compact import Compactor, PanPlasmids
 from plong.extract import Extractor
 from plong.io import Archive, StepEvent
 from plong.pipeline import PlongPipeline
-from plong.prior import PanPrior, PanPriors, PanPriorsTsvWriter, PriorBuilder
+from plong.prior import PanPrior, PanPriors, PanPriorsTsvWriter, PriorBuilder, PriorEdge
 from plong.tsv import PlongTsv
+from plong.workflow import PlongWorkflow
 
 
 class _PriorSynth:
@@ -72,7 +73,8 @@ class TestPanPriors:
         empty = PanPriors.empty()
         assert len(empty) == 0
         assert empty.comm_top_ids.shape == (0, 4) and empty.comm_top_weights.shape == (0, 4)
-        assert empty.num_source_plasmids == 0 and empty.num_transitions == 0
+        assert empty.num_source_plasmids == 0 and empty.num_transitions == 0 and empty.num_alleles == 0
+        assert empty.max_source_plasmid_bp == 0
 
         raw = empty.to_bytes()
         restored = PanPriors.from_bytes(raw)
@@ -98,12 +100,17 @@ class TestPanPriors:
         assert priors.num_families >= 6
         assert priors.num_transitions > 0 and priors.num_communities >= 2
         assert priors.max_hops == 4
+        assert priors.max_source_plasmid_bp == int(np.max(pan.lengths_bp))
+        assert priors.num_alleles == pan.num_alleles and priors.num_alleles > 0
 
-        # Zero-copy PanPrior view & KeyedBase lookup
+        # Zero-copy PanPrior view, BitPacked PriorEdge word, & KeyedBase lookup
         first = priors[0]
         assert isinstance(first, PanPrior)
         assert priors[first.name].name == first.name
-        assert len(first) == int(priors.lengths[0])
+        assert len(first) == int(priors.lengths[0]) and len(first.edges) == len(first)
+        if len(first.edges) > 0:
+            pe0 = PriorEdge(int(first.edges[0]))
+            assert 0 <= pe0.TARGET_FAMILY < len(priors) and pe0.SRC_3P in (0, 1) and pe0.TGT_3P in (0, 1)
         assert first.comm_top_ids.shape == (4,) and first.comm_top_weights.shape == (4,)
 
         # Identify the promiscuous mobile hub family vs conserved single-copy backbone families
@@ -129,6 +136,17 @@ class TestPanPriors:
             w.write(priors)
         loaded = Archive.load(buf.getvalue())
         assert isinstance(loaded, PanPriors) and loaded == priors
+        assert loaded.num_alleles == priors.num_alleles
+
+        # Slicing PanPlasmids subsets embedded CodonDeltas alleles & keyframes without leaking excluded plasmids
+        pan_sub = pan[np.array([0, 1, 2], dtype=np.int32)]
+        sub_priors = PriorBuilder(max_hops=4)(pan_sub)
+        assert isinstance(sub_priors, PanPriors)
+        assert 0 < sub_priors.num_alleles < pan.num_alleles
+        assert len(sub_priors.alleles.keyframes) <= len(pan.alleles.keyframes)
+        sub_al_set = {bytes(s.seq) for s in sub_priors.alleles.to_seqs()}
+        exp_al_set = {bytes(s.seq) for s in pan_sub.decode_active_seqs()}
+        assert sub_al_set == exp_al_set
 
     def test_cli_prior_pipeline_and_tsv_tables(self, tmp_path: Path) -> None:
         pan, _ = _PriorSynth.build_pan(seed=41)
@@ -136,18 +154,18 @@ class TestPanPriors:
         prior_path = tmp_path / "prior.bacz"
         Archive.save_atomic(pan, pan_path)
 
-        res = App.CLI.run(["prior", str(pan_path), "--max-hops", "5", "-o", str(prior_path)])
+        res = App.CLI(["prior", str(pan_path), "--max-hops", "5", "-o", str(prior_path)])
         assert res["n_source_plasmids"] == len(pan)
         assert res["n_families"] >= 6 and res["n_transitions"] > 0 and res["max_hops"] == 5
 
         loaded = Archive.load(prior_path)
         assert isinstance(loaded, PanPriors)
 
-        # PlongPipeline.run_files target="priors" accepts both PanPlasmids and PanPriors
-        pipe = PlongPipeline()
-        via_pipe = pipe.run_files(pan_path, target="priors")
+        # PlongWorkflow.run_files target="priors" accepts both PanPlasmids and PanPriors
+        wf = PlongWorkflow()
+        via_pipe = wf.run_files(pan_path, target="priors")
         assert isinstance(via_pipe, PanPriors) and len(via_pipe) == len(loaded)
-        assert pipe.run_files(prior_path, target="priors") == loaded
+        assert wf.run_files(prior_path, target="priors") == loaded
 
         # TSV export supports both `families` (default) and `transitions`
         fam_tsv = tmp_path / "families.tsv"

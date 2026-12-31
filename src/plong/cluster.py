@@ -350,7 +350,7 @@ class PlasmidClusters(Clusters):
     @property
     def num_plasmids(self) -> int:
         r"""Total number of plasmids in the clustered cohort."""
-        return len(self.assignments) if len(self.assignments) > 0 else self.n_nodes
+        return len(self.assignments) if len(self.assignments) > 0 else self.n_items
 
     @property
     def plasmids(self) -> PlasmidSummaries:

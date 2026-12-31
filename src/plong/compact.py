@@ -50,6 +50,7 @@ from dataclasses import field
 from typing import Any, ClassVar, Literal, Self
 
 import numpy as np
+from baclib.client.seqhub import ProteinAnnotations
 from baclib.graph.clustering import LeidenClusterer
 from baclib.graph.models import Edge, Graph, Graphs, QuotientGraphs
 from baclib.hashing import KeyedBase
@@ -67,6 +68,7 @@ from baclib.seq.models import Seqs
 from baclib.struct import Column
 from baclib.types import Types
 
+from plong._ann import _Annotations
 from plong.extract import Plasmids
 from plong.io import Archive, StepEvent
 
@@ -150,6 +152,7 @@ class PanPlasmids[T: PanPlasmid = PanPlasmid](Graphs[T], KeyedBase):
         "protein_conservation",
         "protein_plasmid_counts",
         "protein_copy_counts",
+        "annotations",
     )
     _view_type: ClassVar[type[Any] | None] = PanPlasmid
     _type_mask: ClassVar[int] = int(GeneNode.ID.mask)
@@ -169,6 +172,7 @@ class PanPlasmids[T: PanPlasmid = PanPlasmid](Graphs[T], KeyedBase):
     protein_conservation: Types.Float32Array = field(default_factory=lambda: Types.EMPTY_F32)
     protein_plasmid_counts: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
     protein_copy_counts: Types.UInt32Array = field(default_factory=lambda: Types.EMPTY_U32)
+    annotations: ProteinAnnotations = field(default_factory=ProteinAnnotations.empty)
 
     def __post_init__(self) -> None:
         if (nv := len(self.node_types)) > 0:
@@ -180,6 +184,10 @@ class PanPlasmids[T: PanPlasmid = PanPlasmid](Graphs[T], KeyedBase):
                     raise ValueError(f"PanPlasmids.{fname} length ({len(val)}) must match node_types ({nv}).")
             if len(self.intervals) != 0 and len(self.intervals) != nv:
                 raise ValueError(f"PanPlasmids.intervals length ({len(self.intervals)}) must match node_types ({nv}).")
+        if len(self.annotations) not in (0, len(self.proteins)):
+            raise ValueError(
+                f"PanPlasmids.annotations length ({len(self.annotations)}) must match proteins ({len(self.proteins)})."
+            )
         if (ng := max(len(self.node_offsets) - 1, 0)) > 0:
             for fname, dt in (("names", "|S1"), ("lengths_bp", np.int64), ("circular", np.bool_)):
                 val = getattr(self, fname)
@@ -325,35 +333,26 @@ class PanPlasmids[T: PanPlasmid = PanPlasmid](Graphs[T], KeyedBase):
             return super().quotient(node_mask, accumulate_weights=accumulate_weights)
         return self._quotient_by_groups(self.active_protein_ids)
 
-    def collapse_groups(self, min_similarity: float = 0.70) -> Types.UInt32Array:
-        r"""Cluster homologous proteins on $H \ge \text{min\_similarity}$ using [Leiden](https://en.wikipedia.org/wiki/Leiden_algorithm) CPM.
-
-        Args:
-            min_similarity: Minimum BLOSUM62 similarity edge weight and CPM density in (0, 1].
-
-        Returns:
-            Representative protein ID for each active gene occurrence.
-
-        Raises:
-            ValueError: If `min_similarity` is outside (0, 1].
-        """
+    def protein_cluster_reps(self, min_similarity: float = 0.70) -> Types.UInt32Array:
+        r"""Cluster unique proteins on $H \ge \text{min\_similarity}$ via Leiden CPM, returning one representative ID per unique protein."""
         sim_f = float(min_similarity)
         if not (0.0 < sim_f <= 1.0):
             raise ValueError(f"min_similarity must be in (0.0, 1.0], got {min_similarity}.")
-        if self.total_nodes == 0 or self.num_proteins == 0:
+        if self.num_proteins == 0:
             return Types.EMPTY_U32
         if sim_f >= 1.0 or self.homology.nnz == 0:
-            return self.active_protein_ids
-
+            return np.arange(self.num_proteins, dtype=np.uint32)
         h_filt = self.homology.prune(sim_f, 0, drop_diagonal=True)
         sim_graph = Graphs.from_csr(h_filt, directed=False, weight_scale=self._LEIDEN_WEIGHT_SCALE)
-        clusters = LeidenClusterer(
-            resolution=sim_f * self._LEIDEN_WEIGHT_SCALE,
-            objective="cpm",
-            weighted=True,
-        )(sim_graph)
-        rep_prot = clusters.representatives[clusters.cluster_ids].astype(np.uint32)
-        return rep_prot[self.active_protein_ids]
+        clusters = LeidenClusterer(resolution=sim_f * self._LEIDEN_WEIGHT_SCALE, objective="cpm", weighted=True)(
+            sim_graph
+        )
+        return clusters.representatives[clusters.cluster_ids].astype(np.uint32)
+
+    def collapse_groups(self, min_similarity: float = 0.70) -> Types.UInt32Array:
+        r"""Cluster homologous proteins on $H \ge \text{min\_similarity}$ using [Leiden](https://en.wikipedia.org/wiki/Leiden_algorithm) CPM."""
+        reps = self.protein_cluster_reps(min_similarity)
+        return Types.EMPTY_U32 if (self.total_nodes == 0 or len(reps) == 0) else reps[self.active_protein_ids]
 
     def collapse(self, min_similarity: float = 0.70) -> QuotientGraphs:
         r"""Transiently collapse homologous proteins via [`LeidenClusterer`][baclib.graph.clustering.LeidenClusterer] on `homology >= min_similarity`.
@@ -580,33 +579,38 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
         cand_sc_parts: list[Types.UInt32Array] = []
         cand_off_parts: list[Types.Int32Array] = []
 
-        for tile_idx, q_lo in enumerate(range(0, n_q, cls._QUERY_TILE_SIZE)):
-            q_hi = min(q_lo + cls._QUERY_TILE_SIZE, n_q)
-            if on_progress is not None:
-                on_progress(f"homology · prefiltering tile {tile_idx + 1}/{n_tiles} ({q_hi:,}/{n_q:,} proteins)...")
-            anc = finder(q_seeds[q_lo:q_hi], t_seeds, queries=queries[q_lo:q_hi], targets=eff_targets)
-            if len(anc) == 0:
-                continue
-            gq, gt, sc, off = anc.query_indices + np.uint32(q_lo), anc.target_indices, anc.scores, anc.offsets
-            if is_self:
-                keep_ns = gq != gt
-                if not bool(np.all(keep_ns)):
-                    gq, gt, sc, off = gq[keep_ns], gt[keep_ns], sc[keep_ns], off[keep_ns]
-                if len(gq) == 0:
+        with StepEvent.progress("homology · prefilter", total=n_q, unit="proteins") as bar:
+            if bar.enabled:
+                bar.update(0)
+            for tile_idx, q_lo in enumerate(range(0, n_q, cls._QUERY_TILE_SIZE)):
+                q_hi = min(q_lo + cls._QUERY_TILE_SIZE, n_q)
+                if on_progress is not None:
+                    on_progress(f"homology · prefiltering tile {tile_idx + 1}/{n_tiles} ({q_hi:,}/{n_q:,} proteins)...")
+                anc = finder(q_seeds[q_lo:q_hi], t_seeds, queries=queries[q_lo:q_hi], targets=eff_targets)
+                if bar.enabled:
+                    bar.update(q_hi)
+                if len(anc) == 0:
                     continue
-            if row_cap > 0 and len(gq) > row_cap:
-                ug_sim = (2.0 * sc.astype(np.float64)) / (q_denom[gq] + t_denom[gt])
-                order = np.lexsort((-ug_sim, gq))
-                gq_s = gq[order]
-                starts = np.r_[0, np.flatnonzero(gq_s[1:] != gq_s[:-1]) + 1]
-                counts = np.diff(np.r_[starts, len(gq_s)])
-                if int(counts.max()) > row_cap:
-                    sel = order[(np.arange(len(gq_s), dtype=np.int64) - np.repeat(starts, counts)) < row_cap]
-                    gq, gt, sc, off = gq[sel], gt[sel], sc[sel], off[sel]
-            cand_q_parts.append(gq)
-            cand_t_parts.append(gt)
-            cand_sc_parts.append(sc)
-            cand_off_parts.append(off)
+                gq, gt, sc, off = anc.query_indices + np.uint32(q_lo), anc.target_indices, anc.scores, anc.offsets
+                if is_self:
+                    keep_ns = gq != gt
+                    if not bool(np.all(keep_ns)):
+                        gq, gt, sc, off = gq[keep_ns], gt[keep_ns], sc[keep_ns], off[keep_ns]
+                    if len(gq) == 0:
+                        continue
+                if row_cap > 0 and len(gq) > row_cap:
+                    ug_sim = (2.0 * sc.astype(np.float64)) / (q_denom[gq] + t_denom[gt])
+                    order = np.lexsort((-ug_sim, gq))
+                    gq_s = gq[order]
+                    starts = np.r_[0, np.flatnonzero(gq_s[1:] != gq_s[:-1]) + 1]
+                    counts = np.diff(np.r_[starts, len(gq_s)])
+                    if int(counts.max()) > row_cap:
+                        sel = order[(np.arange(len(gq_s), dtype=np.int64) - np.repeat(starts, counts)) < row_cap]
+                        gq, gt, sc, off = gq[sel], gt[sel], sc[sel], off[sel]
+                cand_q_parts.append(gq)
+                cand_t_parts.append(gt)
+                cand_sc_parts.append(sc)
+                cand_off_parts.append(off)
 
         if not cand_q_parts:
             return empty_csr, 0, 0, 0
@@ -676,42 +680,52 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
                 emit_cigar=False,
             )
             n_chunks = (n_dp + cls._ALIGN_CHUNK_SIZE - 1) // cls._ALIGN_CHUNK_SIZE
-            for c_idx, s in enumerate(range(0, n_dp, cls._ALIGN_CHUNK_SIZE)):
-                e = min(s + cls._ALIGN_CHUNK_SIZE, n_dp)
-                if on_progress is not None:
-                    on_progress(f"homology · aligning chunk {c_idx + 1}/{n_chunks} ({e:,}/{n_dp:,} candidate pairs)...")
-                sub = dp_idx[s:e]
-                guide = Anchors(
-                    query_indices=cand_q[sub], target_indices=cand_t[sub], scores=cand_sc[sub], offsets=cand_off[sub]
-                )
-                alns = aligner(queries, eff_targets, guide=guide, emit_cigar=False)
-                if len(alns) == 0:
-                    continue
-                aq, at = alns.query_indices, alns.target_indices
-                tot = alns.matches + alns.mismatches + alns.gaps
-                q_span = (alns.query_intervals.ends - alns.query_intervals.starts).astype(np.float64)
-                t_span = (alns.target_intervals.ends - alns.target_intervals.starts).astype(np.float64)
-                lq, lt = queries.lengths[aq].astype(np.float64), eff_targets.lengths[at].astype(np.float64)
-                cov_ok = (
-                    (lq > 0.0)
-                    & (lt > 0.0)
-                    & (np.minimum(q_span / np.maximum(lq, 1.0), t_span / np.maximum(lt, 1.0)) >= min_aa_coverage)
-                )
-                id_ok = (tot > 0) & (
-                    (alns.matches.astype(np.float64) / np.maximum(tot.astype(np.float64), 1.0)) >= min_aa_identity
-                )
-                denom = (q_self[aq] + t_self[at]).astype(np.float64)
-                keep = cov_ok & id_ok & (alns.scores > 0) & (denom > 0.0)
-                if not bool(np.any(keep)):
-                    continue
-                w = np.clip((2.0 * alns.scores[keep].astype(np.float64)) / denom[keep], 0.0, 1.0)
-                pos_w = w > 0.0
-                if not bool(np.any(pos_w)):
-                    continue
-                kr, kc, kw = aq[keep][pos_w].astype(np.int32), at[keep][pos_w].astype(np.int32), w[pos_w]
-                row_parts.extend((kr, kc) if is_self else (kr,))
-                col_parts.extend((kc, kr) if is_self else (kc,))
-                val_parts.extend((kw, kw) if is_self else (kw,))
+            with StepEvent.progress("homology · align", total=n_dp, unit="pairs") as bar:
+                if bar.enabled:
+                    bar.update(0)
+                for c_idx, s in enumerate(range(0, n_dp, cls._ALIGN_CHUNK_SIZE)):
+                    e = min(s + cls._ALIGN_CHUNK_SIZE, n_dp)
+                    if on_progress is not None:
+                        on_progress(
+                            f"homology · aligning chunk {c_idx + 1}/{n_chunks} ({e:,}/{n_dp:,} candidate pairs)..."
+                        )
+                    sub = dp_idx[s:e]
+                    guide = Anchors(
+                        query_indices=cand_q[sub],
+                        target_indices=cand_t[sub],
+                        scores=cand_sc[sub],
+                        offsets=cand_off[sub],
+                    )
+                    alns = aligner(queries, eff_targets, guide=guide, emit_cigar=False)
+                    if bar.enabled:
+                        bar.update(e)
+                    if len(alns) == 0:
+                        continue
+                    aq, at = alns.query_indices, alns.target_indices
+                    tot = alns.matches + alns.mismatches + alns.gaps
+                    q_span = (alns.query_intervals.ends - alns.query_intervals.starts).astype(np.float64)
+                    t_span = (alns.target_intervals.ends - alns.target_intervals.starts).astype(np.float64)
+                    lq, lt = queries.lengths[aq].astype(np.float64), eff_targets.lengths[at].astype(np.float64)
+                    cov_ok = (
+                        (lq > 0.0)
+                        & (lt > 0.0)
+                        & (np.minimum(q_span / np.maximum(lq, 1.0), t_span / np.maximum(lt, 1.0)) >= min_aa_coverage)
+                    )
+                    id_ok = (tot > 0) & (
+                        (alns.matches.astype(np.float64) / np.maximum(tot.astype(np.float64), 1.0)) >= min_aa_identity
+                    )
+                    denom = (q_self[aq] + t_self[at]).astype(np.float64)
+                    keep = cov_ok & id_ok & (alns.scores > 0) & (denom > 0.0)
+                    if not bool(np.any(keep)):
+                        continue
+                    w = np.clip((2.0 * alns.scores[keep].astype(np.float64)) / denom[keep], 0.0, 1.0)
+                    pos_w = w > 0.0
+                    if not bool(np.any(pos_w)):
+                        continue
+                    kr, kc, kw = aq[keep][pos_w].astype(np.int32), at[keep][pos_w].astype(np.int32), w[pos_w]
+                    row_parts.extend((kr, kc) if is_self else (kr,))
+                    col_parts.extend((kc, kr) if is_self else (kc,))
+                    val_parts.extend((kw, kw) if is_self else (kw,))
 
         rows = np.concatenate(row_parts) if row_parts else Types.EMPTY_I32
         cols = np.concatenate(col_parts) if col_parts else Types.EMPTY_I32
@@ -1028,6 +1042,10 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
         t0 = time.perf_counter()
         if on_progress is not None:
             on_progress(f"conservation · scoring extremity color-flow across {u_total:,} proteins...")
+        base_anns = base_pan.annotations if base_pan is not None else ProteinAnnotations.empty()
+        merged_anns = _Annotations.merge_compacted(
+            plasmids, in_protein_ids, base_anns, u_old, u_total, merged_proteins.ids
+        )
         shared_stub: dict[str, Any] = {
             "alleles": merged_alleles,
             "proteins": merged_proteins,
@@ -1036,6 +1054,7 @@ class Compactor(Tool[Genomes | tuple[Genomes, PanPlasmids], PanPlasmids]):
             "protein_conservation": np.zeros(u_total, dtype=np.float32),
             "protein_plasmid_counts": np.zeros(u_total, dtype=np.uint32),
             "protein_copy_counts": np.zeros(u_total, dtype=np.uint32),
+            "annotations": merged_anns,
         }
         contig_off = (
             int(base_pan.active_contig_indices.max()) + 1 if (base_pan is not None and base_pan.total_nodes > 0) else 0

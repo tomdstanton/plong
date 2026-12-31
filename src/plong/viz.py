@@ -29,15 +29,6 @@ Examples:
     ```
 """
 
-import base64
-import gzip
-import html
-import http.server
-import json
-import threading
-import time
-import urllib.parse
-import webbrowser
 from collections.abc import Callable
 from dataclasses import field
 from pathlib import Path
@@ -46,6 +37,7 @@ from typing import Any, ClassVar, Literal
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from baclib.client.seqhub import ProteinAnnotations
 from baclib.graph.models import QuotientGraph, QuotientGraphs
 from baclib.io.auto import BioIO
 from baclib.io.base import BioFormat
@@ -56,15 +48,16 @@ from baclib.seq.models import Seqs
 from baclib.struct import Struct
 from baclib.types import Types
 from cosmograph import cosmo
-from cosmograph.widget import Cosmograph
 
+from plong._ann import _Annotations
+from plong._viz_html import _VizHtml
 from plong.cluster import PlasmidClusters
 from plong.compact import PanPlasmids
 from plong.compare import PlasmidComparisons
 from plong.extract import Extractor
 from plong.io import Archive
 from plong.search import SearchHits
-from plong.tables import GraphTables, PanLinks, PanPoints, PlasmidLinks, PlasmidPoints
+from plong.tables import GraphTables, PanLinks, PanPoints, PlasmidLinks, PlasmidPoints, TableLinkInfo
 
 type VizTarget = (
     str
@@ -110,67 +103,7 @@ class VizInspection(Struct):
     notes: tuple[str, ...] = ()
     aa_seqs: Seqs[Any] = field(default_factory=Seqs.empty)
     dna_seqs: Seqs[Any] = field(default_factory=Seqs.empty)
-
-
-class _VizRequestHandler(http.server.BaseHTTPRequestHandler):
-    r"""Quiet single-page HTTP handler serving the standalone Cosmograph viewer and readiness beacon."""
-
-    def do_GET(self) -> None:
-        srv = self.server
-        assert isinstance(srv, _VizHttpServer)
-        path = urllib.parse.urlparse(self.path).path
-        if path in ("/", "/index.html"):
-            body = srv.html_bytes
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
-            srv.served_event.set()
-            return
-        if path == "/__plong_ready":
-            srv.ready_event.set()
-            self.send_response(204)
-            self.end_headers()
-            return
-        if path == "/favicon.ico":
-            self.send_response(204)
-            self.end_headers()
-            return
-        self.send_response(404)
-        self.end_headers()
-
-    def do_POST(self) -> None:
-        srv = self.server
-        assert isinstance(srv, _VizHttpServer)
-        path = urllib.parse.urlparse(self.path).path
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length > 0:
-            self.rfile.read(min(length, 4096))
-        if path == "/__plong_ready":
-            srv.ready_event.set()
-            self.send_response(204)
-            self.end_headers()
-            return
-        self.send_response(404)
-        self.end_headers()
-
-    def log_message(self, format: str, *args: Any) -> None:
-        del format, args
-
-
-class _VizHttpServer(http.server.ThreadingHTTPServer):
-    r"""Localhost threaded HTTP server holding the rendered HTML bytes and lifecycle events."""
-
-    allow_reuse_address: bool = True
-    daemon_threads: bool = True
-
-    def __init__(self, server_address: tuple[str, int], html_bytes: bytes) -> None:
-        self.html_bytes: bytes = html_bytes
-        self.served_event: threading.Event = threading.Event()
-        self.ready_event: threading.Event = threading.Event()
-        super().__init__(server_address, _VizRequestHandler)
+    aa_annotations: ProteinAnnotations = field(default_factory=ProteinAnnotations.empty)
 
 
 class Visualizer(Struct):
@@ -197,144 +130,6 @@ class Visualizer(Struct):
     """
 
     _NO_SEQ_ID: ClassVar[int] = 0xFFFFFFFF
-    _SYNTENY_COLOR: ClassVar[str] = "#38bdf8"
-    _HOMOLOGY_COLOR: ClassVar[str] = "rgba(245, 158, 11, 0.32)"
-    _CONSERVATION_PALETTE: ClassVar[list[str]] = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#06b6d4", "#3b82f6"]
-    _HUD_CSS: ClassVar[str] = """
-html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #16181d; color: #e6e8ee; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; flex-direction: column; }
-#plong-hud { height: 44px; min-height: 44px; padding: 0 14px; background: #1c1f26; border-bottom: 1px solid rgba(255, 255, 255, 0.09); display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; user-select: none; box-sizing: border-box; }
-.hud-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.kind-badge { background: linear-gradient(135deg, #2563eb, #0ea5e9); color: #fff; font-weight: 600; padding: 3px 9px; border-radius: 999px; font-size: 11px; letter-spacing: 0.2px; white-space: nowrap; }
-.hud-title { font-weight: 600; color: #f4f6fb; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
-.hud-metrics { color: #9ba3b4; white-space: nowrap; }
-.view-tabs { display: flex; align-items: center; background: #111318; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 7px; padding: 2px; gap: 2px; }
-.view-tab { background: transparent; border: none; color: #a5adbe; font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 5px; cursor: pointer; transition: background 0.15s ease, color 0.15s ease; }
-.view-tab:hover { color: #fff; }
-.view-tab.active { background: #2f3542; color: #fff; }
-.hud-toggle { display: inline-flex; align-items: center; gap: 5px; color: #c7cdd9; cursor: pointer; white-space: nowrap; }
-.hud-toggle.disabled { opacity: 0.4; cursor: default; }
-.swatch { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 3px; }
-.swatch-syn { background: #38bdf8; }
-.swatch-hom { background: #f59e0b; }
-.hud-note { color: #fbbf24; font-size: 11px; white-space: nowrap; }
-.plong-seq-actions { display: flex; gap: 6px; padding: 8px 0 4px; }
-.plong-copy-btn { flex: 1; background: rgba(56, 189, 248, 0.16); color: #e0f2fe; border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 5px; padding: 5px 7px; font-size: 11px; font-weight: 600; cursor: pointer; transition: background 0.15s ease; }
-.plong-copy-btn:hover { background: rgba(56, 189, 248, 0.28); }
-.plong-copy-btn.copied { background: rgba(34, 197, 94, 0.28); border-color: rgba(34, 197, 94, 0.55); color: #dcfce7; }
-#cosmo-root { position: relative; flex: 1; width: 100%; height: calc(100vh - 44px); min-height: 0; overflow: hidden; }
-#cosmo-root.wrapper { position: relative; height: calc(100vh - 44px) !important; width: 100%; overflow: hidden; }
-.empty-state { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #9ba3b4; font-size: 14px; }
-"""
-    _VIEWER_JS: ClassVar[str] = """
-const esmUrl = URL.createObjectURL(new Blob([ESM_SOURCE], { type: "text/javascript" }));
-const cosmoMod = await import(esmUrl); URL.revokeObjectURL(esmUrl);
-const rootEl = document.getElementById("cosmo-root"), tabsEl = document.getElementById("view-tabs");
-const homToggle = document.getElementById("hom-toggle"), homWrap = document.getElementById("hom-wrap"), countsEl = document.getElementById("view-counts");
-function b64ToBytes(b64) {
-  if (!b64) return null;
-  const bin = atob(b64), out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-function b64ToU32(b64) { const b = b64ToBytes(b64); return b ? new Uint32Array(b.buffer, b.byteOffset, b.byteLength >>> 2) : null; }
-async function gunzipLines(b64) {
-  if (!b64) return [];
-  const txt = await new Response(new Blob([b64ToBytes(b64)]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
-  return txt ? txt.split("\\n") : [];
-}
-async function copyText(text) {
-  if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return; }
-  const ta = document.createElement("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
-  document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
-}
-const [AA_SEQS, DNA_SEQS] = await Promise.all([gunzipLines(PAYLOAD.aa_gz_b64), gunzipLines(PAYLOAD.dna_gz_b64)]);
-function createModel(initialState) {
-  const state = Object.assign({}, initialState), listeners = new Map();
-  return {
-    get(key) { return state[key]; },
-    set(key, val) { state[key] = val; const s = listeners.get(`change:${key}`); if (s) s.forEach((fn) => fn()); },
-    save_changes() {},
-    on(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
-    off(ev, fn) { const s = listeners.get(ev); if (s) s.delete(fn); },
-  };
-}
-let activeView = PAYLOAD.default_view, showHomology = true, activeCleanup = null, mountToken = 0;
-function updateHud() {
-  const view = PAYLOAD.views[activeView]; if (!view) return;
-  for (const btn of tabsEl.querySelectorAll(".view-tab")) btn.classList.toggle("active", btn.dataset.view === activeView);
-  const synLbl = document.getElementById("syn-label"), homLbl = document.getElementById("hom-label");
-  if (synLbl && view.primary_label) synLbl.textContent = view.primary_label;
-  if (homLbl && view.secondary_label) homLbl.textContent = view.secondary_label;
-  homToggle.disabled = !view.has_homology; homWrap.classList.toggle("disabled", !view.has_homology);
-  const linkCount = (showHomology && view.has_homology) ? view.n_links : view.n_links_synteny;
-  countsEl.textContent = `${view.n_points.toLocaleString()} nodes · ${linkCount.toLocaleString()} links`;
-}
-async function mountView(viewKey, includeHom) {
-  const token = ++mountToken; activeView = viewKey; showHomology = includeHom; updateHud();
-  if (activeCleanup) { try { activeCleanup(); } catch (_) {} activeCleanup = null; }
-  rootEl.innerHTML = ""; rootEl.classList.remove("wrapper");
-  const view = PAYLOAD.views[viewKey];
-  if (!view || view.n_points === 0) { rootEl.innerHTML = '<div class="empty-state">No nodes in selected graph view.</div>'; return; }
-  const pts = b64ToBytes(view.points_b64), lnks = b64ToBytes((includeHom && view.has_homology) ? view.links_all_b64 : view.links_synteny_b64);
-  const aaIds = b64ToU32(view.aa_ids_b64), dnaIds = b64ToU32(view.dna_ids_b64); let clickedIdx = null;
-  const model = createModel(Object.assign(
-    {
-      background_color: "#16181d", space_size: 4096, random_seed: 42, scale_points_on_zoom: true,
-      show_dynamic_labels: false, show_top_labels: false, show_hovered_point_label: true,
-      fit_view_on_init: true, fit_view_delay: 900, fit_view_padding: 0.08,
-      point_size_range: [2.5, 9.0], link_width_scale: 0.35, simulation_repulsion: 1.6,
-      simulation_gravity: 0.12, simulation_link_distance: 12.0, simulation_link_spring: 0.5,
-      simulation_friction: 0.85, _ipc_points: pts, _ipc_links: lnks,
-    },
-    view.config,
-  ));
-
-  function makeCopyBtn(kind, label, seq) {
-    const btn = document.createElement("button");
-    btn.type = "button"; btn.className = "plong-copy-btn"; btn.dataset.seqCopy = kind; btn.textContent = label;
-    btn.addEventListener("click", async () => {
-      await copyText(seq);
-      btn.textContent = `Copied ${kind.toUpperCase()} ✓`; btn.classList.add("copied");
-      setTimeout(() => { btn.textContent = label; btn.classList.remove("copied"); }, 1200);
-    });
-    return btn;
-  }
-  function injectSeqButtons() {
-    if (clickedIdx == null) return;
-    const header = rootEl.querySelector(".point-info-panel .point-info-header");
-    if (!header || !header.parentElement || header.parentElement.querySelector(".plong-seq-actions")) return;
-    const aa = (aaIds && clickedIdx < aaIds.length) ? (AA_SEQS[aaIds[clickedIdx]] || "") : "";
-    const dna = (dnaIds && clickedIdx < dnaIds.length) ? (DNA_SEQS[dnaIds[clickedIdx]] || "") : "";
-    if (!aa && !dna) return;
-    const bar = document.createElement("div"); bar.className = "plong-seq-actions";
-    if (aa) bar.appendChild(makeCopyBtn("aa", `Copy AA (${aa.length})`, aa));
-    if (dna) bar.appendChild(makeCopyBtn("dna", `Copy DNA (${dna.length})`, dna));
-    header.insertAdjacentElement("afterend", bar);
-  }
-
-  model.on("change:clicked_point_index", () => { clickedIdx = model.get("clicked_point_index"); injectSeqButtons(); });
-  const observer = new MutationObserver(() => injectSeqButtons());
-  observer.observe(rootEl, { childList: true, subtree: true });
-
-  const cleanup = await cosmoMod.default.render({ model, el: rootEl });
-  if (token !== mountToken) { observer.disconnect(); try { cleanup?.(); } catch (_) {} return; }
-  activeCleanup = () => { observer.disconnect(); cleanup?.(); };
-}
-
-for (const key of PAYLOAD.view_order) {
-  const btn = document.createElement("button");
-  btn.type = "button"; btn.className = "view-tab"; btn.dataset.view = key; btn.textContent = PAYLOAD.views[key].label;
-  btn.addEventListener("click", () => { if (key !== activeView) mountView(key, showHomology); });
-  tabsEl.appendChild(btn);
-}
-homToggle.addEventListener("change", () => { mountView(activeView, homToggle.checked); });
-try { await mountView(activeView, showHomology); } finally {
-  if (window.location.protocol.startsWith("http")) {
-    try { navigator.sendBeacon("/__plong_ready", "1"); }
-    catch (_) { fetch("/__plong_ready", { method: "POST" }).catch(() => {}); }
-  }
-}
-"""
 
     mode: Literal[
         "auto",
@@ -361,54 +156,21 @@ try { await mountView(activeView, showHomology); } finally {
     link_width_by: str = "weights"
 
     @staticmethod
-    def _escape_for_script(text: str) -> str:
-        return text.replace("</", "<\\/").replace("<!--", "<\\!--")
-
-    @staticmethod
-    def _pack_seqs_gzip_b64(seqs: Seqs[Any]) -> str:
-        if len(seqs) == 0:
-            return ""
-        raw = bytes(seqs.seqs)
-        lines = "\n".join(
-            raw[o : o + ln].decode("ascii", errors="replace")
-            for o, ln in zip(seqs.offsets.tolist(), seqs.lengths.tolist(), strict=True)
-        )
-        return base64.b64encode(gzip.compress(lines.encode("ascii"), compresslevel=6)).decode("ascii")
-
-    @staticmethod
     def _batches_to_arrow(
         points: PanPoints | PlasmidPoints,
         links: PanLinks | PlasmidLinks,
     ) -> tuple[pa.Table, pa.Table]:
-        p_tbl = pa.table(points)
-        l_tbl = pa.table(links)
-
-        p_label_idx = p_tbl.schema.get_field_index("labels")
-        if p_label_idx >= 0:
-            p_tbl = p_tbl.set_column(
-                p_label_idx,
-                "labels",
-                pa.array(points.labels.astype(str), type=pa.string()),
-            )
-        l_kind_idx = l_tbl.schema.get_field_index("kinds")
-        if l_kind_idx >= 0:
-            l_tbl = l_tbl.set_column(
-                l_kind_idx,
-                "kinds",
-                pa.array(links.kinds.astype(str), type=pa.string()),
-            )
+        p_tbl, l_tbl = pa.table(points), pa.table(links)
+        if (p_label_idx := p_tbl.schema.get_field_index("labels")) >= 0:
+            p_tbl = p_tbl.set_column(p_label_idx, "labels", pa.array(points.labels.astype(str), type=pa.string()))
+        l_tbl = l_tbl.append_column(
+            "kinds",
+            pa.DictionaryArray.from_arrays(
+                pa.array(TableLinkInfo.kind_codes(links.infos)),
+                pa.array(TableLinkInfo.KIND_NAMES, type=pa.string()),
+            ).dictionary_decode(),
+        )
         return p_tbl, l_tbl
-
-    @staticmethod
-    def _table_to_ipc_bytes(table: pa.Table) -> bytes:
-        norm = table
-        for i, fld in enumerate(norm.schema):
-            if pa.types.is_int64(fld.type) or pa.types.is_uint64(fld.type):
-                norm = norm.set_column(i, fld.name, norm.column(i).cast(pa.int32()))
-        sink = pa.BufferOutputStream()
-        with pa.ipc.new_stream(sink, norm.schema) as writer:
-            writer.write_table(norm)
-        return sink.getvalue().to_pybytes()
 
     @classmethod
     def load_target(
@@ -430,7 +192,7 @@ try { await mountView(activeView, showHomology); } finally {
             is_in = Archive.is_stdin(target)
             p = Path(target)
             if not is_in and Archive.is_gfa_path(p):
-                obj: Any = BioIO.read_assemblies(p, fmt=BioFormat.GFA)
+                obj: Any = BioIO.read(p, Assemblies, fmt=BioFormat.GFA)
             else:
                 obj = Archive.load(target)
             title = "stdin" if is_in else p.name
@@ -457,6 +219,56 @@ try { await mountView(activeView, showHomology); } finally {
             )
         return obj, title
 
+    @classmethod
+    def _enrich_points_with_annotations(
+        cls,
+        p_tbl: pa.Table,
+        aa_ids: Types.UInt32Array,
+        aa_annotations: ProteinAnnotations | None,
+    ) -> pa.Table:
+        n = p_tbl.num_rows
+        if (
+            aa_annotations is None
+            or n == 0
+            or len(aa_ids) != n
+            or len(aa_annotations) == 0
+            or _Annotations.num_annotated(aa_annotations) == 0
+        ):
+            return p_tbl
+        n_a = len(aa_annotations)
+        valid = aa_ids < np.uint32(n_a)
+        idx_safe = np.where(valid, aa_ids, np.uint32(0)).astype(np.int32)
+        accs = np.where(valid, aa_annotations.accessions[idx_safe], np.bytes_(b""))
+        descs = np.where(valid, aa_annotations.descriptions[idx_safe], np.bytes_(b""))
+        raw_sc = np.where(valid, aa_annotations.scores[idx_safe], np.float32(np.nan))
+        raw_fi = np.where(valid, aa_annotations.fidents[idx_safe], np.float32(np.nan))
+        sc_clean = np.where(np.isfinite(raw_sc), raw_sc, np.float32(0.0)).astype(np.float32)
+        fi_clean = np.where(np.isfinite(raw_fi), raw_fi, np.float32(0.0)).astype(np.float32)
+
+        acc_strs = [bytes(x).decode("utf-8", errors="replace") for x in accs.tolist()]
+        desc_strs = [bytes(x).decode("utf-8", errors="replace") for x in descs.tolist()]
+        if (lbl_idx := p_tbl.schema.get_field_index("labels")) >= 0:
+            base_lbls = p_tbl["labels"].to_pylist()
+            new_lbls: list[str] = []
+            for base_l, acc_s, desc_s in zip(base_lbls, acc_strs, desc_strs, strict=True):
+                if desc_s or acc_s:
+                    short_d = (desc_s[:59] + "…") if len(desc_s) > 60 else desc_s
+                    if short_d and acc_s:
+                        new_lbls.append(f"{base_l} · {short_d} [{acc_s}]")
+                    elif short_d:
+                        new_lbls.append(f"{base_l} · {short_d}")
+                    else:
+                        new_lbls.append(f"{base_l} · [{acc_s}]")
+                else:
+                    new_lbls.append(base_l)
+            p_tbl = p_tbl.set_column(lbl_idx, "labels", pa.array(new_lbls, type=pa.string()))
+        return (
+            p_tbl.append_column("accessions", pa.array(acc_strs, type=pa.string()))
+            .append_column("descriptions", pa.array(desc_strs, type=pa.string()))
+            .append_column("annotation_scores", pa.array(sc_clean, type=pa.float32()))
+            .append_column("fidents", pa.array(fi_clean, type=pa.float32()))
+        )
+
     def _make_view_spec(
         self,
         key: str,
@@ -468,8 +280,10 @@ try { await mountView(activeView, showHomology); } finally {
         default_size_by: str,
         aa_ids: Types.UInt32Array = Types.EMPTY_U32,
         dna_ids: Types.UInt32Array = Types.EMPTY_U32,
+        aa_annotations: ProteinAnnotations | None = None,
     ) -> VizViewSpec:
         p_tbl, l_tbl = self._batches_to_arrow(points, links)
+        p_tbl = self._enrich_points_with_annotations(p_tbl, aa_ids, aa_annotations)
         return VizViewSpec(
             key=key,
             label=label,
@@ -510,6 +324,7 @@ try { await mountView(activeView, showHomology); } finally {
             asm_pts, asm_lnks, asm_dna = GraphTables.from_assemblies(obj)
             views_a: dict[str, VizViewSpec] = {}
             aa_seqs_a = Seqs.empty()
+            aa_anns_a = ProteinAnnotations.empty()
             dna_seqs_a = obj.active_contigs
             if self.mode in ("auto", "assembly"):
                 views_a["assembly"] = self._make_view_spec(
@@ -522,11 +337,12 @@ try { await mountView(activeView, showHomology); } finally {
                     dna_ids=asm_dna,
                 )
             if self.mode in ("auto", "plasmids") and obj.total_nodes > 0:
-                g_proj = Extractor(gene_finder=GeneFinder(meta=True)).from_assemblies(obj)
+                g_proj = Extractor(gene_finder=GeneFinder(meta=True))(obj)
                 if g_proj.total_nodes <= self.max_ring_orfs:
                     gtbl, aa_seqs_a, g_dna = GraphTables.from_genomes(
                         g_proj, ("plasmids",), include_homology=self.include_homology
                     )
+                    aa_anns_a = _Annotations.annotations_for_unique_proteins(g_proj, aa_seqs_a, gtbl["plasmids"][2])
                     n_base_dna = len(dna_seqs_a)
                     g_dna_ids = gtbl["plasmids"][3]
                     shifted_dna = np.where(
@@ -544,23 +360,28 @@ try { await mountView(activeView, showHomology); } finally {
                         default_size_by="lengths_aa",
                         aa_ids=gtbl["plasmids"][2],
                         dna_ids=shifted_dna,
+                        aa_annotations=aa_anns_a,
                     )
             def_v = "assembly" if "assembly" in views_a else "plasmids"
+            asm_metrics: dict[str, int | float | str] = {
+                "n_plasmids": len(obj),
+                "n_unitigs": obj.total_nodes,
+                "n_edges": obj.total_edges,
+                "total_bp": int(np.sum(obj.contig_lengths)) if obj.total_nodes > 0 else 0,
+            }
+            if (n_ann_a := _Annotations.num_annotated(aa_anns_a)) > 0:
+                asm_metrics["n_annotated"] = n_ann_a
             return VizInspection(
                 kind="assemblies",
                 badge="Assembly Graph · Assemblies",
                 batch_type=type(obj).__name__,
                 title=disp_title,
-                summary_metrics={
-                    "n_plasmids": len(obj),
-                    "n_unitigs": obj.total_nodes,
-                    "n_edges": obj.total_edges,
-                    "total_bp": int(np.sum(obj.contig_lengths)) if obj.total_nodes > 0 else 0,
-                },
+                summary_metrics=asm_metrics,
                 default_view=def_v,
                 views=views_a,
                 aa_seqs=aa_seqs_a,
                 dna_seqs=dna_seqs_a,
+                aa_annotations=aa_anns_a,
             )
 
         if self.mode == "assembly":
@@ -730,24 +551,29 @@ try { await mountView(activeView, showHomology); } finally {
                     default_size_by="lengths_aa" if vk == "plasmids" else "plasmid_counts",
                     aa_ids=v_aa,
                     dna_ids=v_dna,
+                    aa_annotations=obj.annotations,
                 )
+            pan_metrics: dict[str, int | float | str] = {
+                "n_plasmids": len(obj),
+                "n_orfs": obj.total_nodes,
+                "n_alleles": obj.num_alleles,
+                "n_proteins": obj.num_proteins,
+                "homology_nnz": obj.homology.nnz,
+            }
+            if (n_ann_p := _Annotations.num_annotated(obj.annotations)) > 0:
+                pan_metrics["n_annotated"] = n_ann_p
             return VizInspection(
                 kind="pan",
                 badge="Pan-Plasmid DB · PanPlasmids",
                 batch_type=type(obj).__name__,
                 title=disp_title,
-                summary_metrics={
-                    "n_plasmids": len(obj),
-                    "n_orfs": obj.total_nodes,
-                    "n_alleles": obj.num_alleles,
-                    "n_proteins": obj.num_proteins,
-                    "homology_nnz": obj.homology.nnz,
-                },
+                summary_metrics=pan_metrics,
                 default_view=default_view,
                 views=views,
                 notes=tuple(notes),
                 aa_seqs=obj.proteins,
                 dna_seqs=obj.alleles.to_seqs(),
+                aa_annotations=obj.annotations,
             )
 
         if isinstance(obj, Genomes):
@@ -771,6 +597,9 @@ try { await mountView(activeView, showHomology); } finally {
             tables, uniq_prots, uniq_dna = GraphTables.from_genomes(
                 obj, g_order, include_homology=self.include_homology
             )
+            g_anns = _Annotations.annotations_for_unique_proteins(
+                obj, uniq_prots, tables["plasmids"][2] if "plasmids" in tables else None
+            )
             g_lbl = {"plasmids": "Plasmid Rings", "pan": "Exact Pan-Graph", "constellation": "Constellation"}
             g_views: dict[str, VizViewSpec] = {
                 vk: self._make_view_spec(
@@ -786,25 +615,30 @@ try { await mountView(activeView, showHomology); } finally {
                     default_size_by="lengths_aa" if vk == "plasmids" else "plasmid_counts",
                     aa_ids=tables[vk][2],
                     dna_ids=tables[vk][3],
+                    aa_annotations=g_anns,
                 )
                 for vk in g_order
             }
+            g_metrics: dict[str, int | float | str] = {
+                "n_plasmids": len(obj),
+                "n_orfs": obj.total_nodes,
+                "n_circular": int(np.count_nonzero(obj.circular)) if len(obj) > 0 else 0,
+                "total_bp": int(np.sum(obj.lengths_bp)) if len(obj) > 0 else 0,
+            }
+            if (n_ann_g := _Annotations.num_annotated(g_anns)) > 0:
+                g_metrics["n_annotated"] = n_ann_g
             return VizInspection(
                 kind="genomes",
                 badge="Gene Graphs · Genomes",
                 batch_type=type(obj).__name__,
                 title=disp_title,
-                summary_metrics={
-                    "n_plasmids": len(obj),
-                    "n_orfs": obj.total_nodes,
-                    "n_circular": int(np.count_nonzero(obj.circular)) if len(obj) > 0 else 0,
-                    "total_bp": int(np.sum(obj.lengths_bp)) if len(obj) > 0 else 0,
-                },
+                summary_metrics=g_metrics,
                 default_view=default_view,
                 views=g_views,
                 notes=tuple(notes),
                 aa_seqs=uniq_prots,
                 dna_seqs=uniq_dna,
+                aa_annotations=g_anns,
             )
 
         if self.mode in ("plasmids", "constellation"):
@@ -870,146 +704,6 @@ try { await mountView(activeView, showHomology); } finally {
         params.update(cosmo_kwargs)
         return cosmo(points=p_df, links=l_df, **params)
 
-    def _build_html_from_inspection(self, insp: VizInspection, **cosmo_kwargs: Any) -> str:
-        views_payload: dict[str, Any] = {}
-        for key, spec in insp.views.items():
-            pts_b64 = base64.b64encode(self._table_to_ipc_bytes(spec.points)).decode("ascii")
-            links_tbl = spec.links
-            if links_tbl.num_rows > 0:
-                is_hom = np.array(
-                    [k in ("homology", "contain", "cargo") for k in links_tbl["kinds"].to_pylist()], dtype=np.bool_
-                )
-                has_hom = bool(np.any(is_hom))
-                color_col = pa.array(
-                    [self._HOMOLOGY_COLOR if h else self._SYNTENY_COLOR for h in is_hom.tolist()], type=pa.string()
-                )
-            else:
-                is_hom, has_hom, color_col = Types.EMPTY_BOOL, False, pa.array([], type=pa.string())
-            links_colored = links_tbl.append_column("_link_color", color_col)
-            lnk_all_b64 = base64.b64encode(self._table_to_ipc_bytes(links_colored)).decode("ascii")
-            if has_hom:
-                syn_tbl = links_colored.filter(pa.array(~is_hom))
-                lnk_syn_b64, n_syn = (
-                    base64.b64encode(self._table_to_ipc_bytes(syn_tbl)).decode("ascii"),
-                    syn_tbl.num_rows,
-                )
-            else:
-                lnk_syn_b64, n_syn = lnk_all_b64, links_colored.num_rows
-
-            eff_link_color_by = "_link_color" if spec.link_color_by == "kinds" else spec.link_color_by
-            cfg: dict[str, Any] = {
-                "point_id_by": "ids",
-                "point_index_by": "ids",
-                "point_color_by": spec.point_color_by,
-                "point_size_by": spec.point_size_by,
-                "point_label_by": spec.point_label_by,
-                "link_source_by": "sources",
-                "link_source_index_by": "sources",
-                "link_target_by": "targets",
-                "link_target_index_by": "targets",
-                "link_color_by": eff_link_color_by,
-                "link_width_by": spec.link_width_by,
-                "disable_link_color_legend": eff_link_color_by == "_link_color",
-            }
-            if spec.point_color_by == "conservations":
-                cfg["point_color_palette"] = list(self._CONSERVATION_PALETTE)
-            cfg.update(cosmo_kwargs)
-            if key == "constellation":
-                p_lbl, s_lbl = "backbone", "cargo"
-            elif key == "communities":
-                p_lbl, s_lbl = "community", "contain"
-            elif key == "subtypes":
-                p_lbl, s_lbl = "subtype", "community"
-            elif key == "outbreaks":
-                p_lbl, s_lbl = "outbreak", "subtype"
-            elif key == "backbone":
-                p_lbl, s_lbl = "backbone", "contain"
-            elif key == "hits":
-                p_lbl, s_lbl = "plasmid hit", "mobile hit"
-            elif key in ("cargo", "outbreak"):
-                p_lbl, s_lbl = ("outbreak" if key == "outbreak" else "backbone"), "cargo"
-            else:
-                p_lbl, s_lbl = "synteny", "homology"
-            views_payload[key] = {
-                "label": spec.label,
-                "primary_label": p_lbl,
-                "secondary_label": s_lbl,
-                "n_points": spec.points.num_rows,
-                "n_links": spec.links.num_rows,
-                "n_links_synteny": n_syn,
-                "has_homology": has_hom,
-                "points_b64": pts_b64,
-                "links_all_b64": lnk_all_b64,
-                "links_synteny_b64": lnk_syn_b64,
-                "aa_ids_b64": (
-                    base64.b64encode(np.ascontiguousarray(spec.aa_ids, dtype="<u4").tobytes()).decode("ascii")
-                    if len(spec.aa_ids) > 0
-                    else ""
-                ),
-                "dna_ids_b64": (
-                    base64.b64encode(np.ascontiguousarray(spec.dna_ids, dtype="<u4").tobytes()).decode("ascii")
-                    if len(spec.dna_ids) > 0
-                    else ""
-                ),
-                "config": cfg,
-            }
-
-        payload = {
-            "kind": insp.kind,
-            "badge": insp.badge,
-            "title": insp.title,
-            "default_view": insp.default_view,
-            "view_order": list(insp.views.keys()),
-            "aa_gz_b64": self._pack_seqs_gzip_b64(insp.aa_seqs),
-            "dna_gz_b64": self._pack_seqs_gzip_b64(insp.dna_seqs),
-            "views": views_payload,
-        }
-        esm_json = self._escape_for_script(json.dumps(str(Cosmograph._esm)))
-        payload_json = self._escape_for_script(json.dumps(payload, separators=(",", ":")))
-        cosmo_css = str(Cosmograph._css).replace("</style", "<\\/style")
-        metric_text = " · ".join(
-            f"{k.replace('n_', '')}: {v:,}" if isinstance(v, int) else f"{k}: {v}"
-            for k, v in insp.summary_metrics.items()
-        )
-        note_html = f'<span class="hud-note">{html.escape(" | ".join(insp.notes))}</span>' if insp.notes else ""
-        safe_title, safe_badge, safe_metrics = (
-            html.escape(insp.title),
-            html.escape(insp.badge),
-            html.escape(metric_text),
-        )
-
-        return (
-            "<!DOCTYPE html>\n"
-            '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-            f"<title>plong viz — {safe_title}</title>\n"
-            f"<style>{cosmo_css}\n{self._HUD_CSS}</style>\n"
-            "</head>\n<body>\n"
-            '<header id="plong-hud">\n'
-            '  <div class="hud-group">\n'
-            f'    <span class="kind-badge">{safe_badge}</span>\n'
-            f'    <span class="hud-title" title="{safe_title}">{safe_title}</span>\n'
-            f'    <span class="hud-metrics">{safe_metrics}</span>\n'
-            "  </div>\n"
-            '  <div class="hud-group">\n'
-            '    <div id="view-tabs" class="view-tabs"></div>\n'
-            '    <span class="hud-metrics"><span class="swatch swatch-syn"></span>'
-            '<span id="syn-label">synteny</span></span>\n'
-            '    <label id="hom-wrap" class="hud-toggle">'
-            '<input id="hom-toggle" type="checkbox" checked>'
-            '<span class="swatch swatch-hom"></span><span id="hom-label">homology</span></label>\n'
-            '    <span id="view-counts" class="hud-metrics"></span>\n'
-            f"    {note_html}\n"
-            "  </div>\n"
-            "</header>\n"
-            '<div id="cosmo-root"></div>\n'
-            '<script type="module">\n'
-            f"const ESM_SOURCE = {esm_json};\n"
-            f"const PAYLOAD = {payload_json};\n"
-            f"{self._VIEWER_JS}\n"
-            "</script>\n</body>\n</html>\n"
-        )
-
     def to_html(
         self,
         target: VizTarget,
@@ -1020,7 +714,7 @@ try { await mountView(activeView, showHomology); } finally {
     ) -> str:
         r"""Build a self-contained single-file Cosmograph WebGL HTML viewer for `target`."""
         insp = self.inspect(target, title=title)
-        doc = self._build_html_from_inspection(insp, **cosmo_kwargs)
+        doc = _VizHtml.build_html(insp, **cosmo_kwargs)
         if output is not None:
             out_path = Path(output)
             out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1042,51 +736,17 @@ try { await mountView(activeView, showHomology); } finally {
     ) -> dict[str, Any]:
         r"""Serve the interactive Cosmograph HTML viewer over localhost (127.0.0.1) and optionally open a browser."""
         insp = self.inspect(target, title=title)
-        doc = self._build_html_from_inspection(insp, **cosmo_kwargs)
-        out_str: str | None = None
-        if output is not None:
-            out_path = Path(output)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(doc, encoding="utf-8")
-            out_str = str(out_path)
-
-        server = _VizHttpServer(("127.0.0.1", int(port)), doc.encode("utf-8"))
-        actual_port = int(server.server_address[1])
-        url = f"http://127.0.0.1:{actual_port}/"
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
-        thread.start()
-        try:
-            if on_listen is not None:
-                on_listen(url)
-            if open_browser:
-                webbrowser.open(url)
-            if keep_alive:
-                try:
-                    while True:
-                        time.sleep(0.25)
-                except KeyboardInterrupt:
-                    pass
-            else:
-                if server.ready_event.wait(timeout=max(float(startup_timeout_s), 0.1)):
-                    time.sleep(0.15)
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=2.0)
-
-        spec = insp.views[insp.default_view]
-        return {
-            "url": url,
-            "port": actual_port,
-            "ready_received": server.ready_event.is_set(),
-            "detected_kind": insp.kind,
-            "batch_type": insp.batch_type,
-            "default_view": insp.default_view,
-            "views": list(insp.views.keys()),
-            "n_points": spec.points.num_rows,
-            "n_links": spec.links.num_rows,
-            "html_output": out_str,
-        }
+        doc = _VizHtml.build_html(insp, **cosmo_kwargs)
+        return _VizHtml.serve_html(
+            insp,
+            doc,
+            output=output,
+            port=port,
+            open_browser=open_browser,
+            keep_alive=keep_alive,
+            startup_timeout_s=startup_timeout_s,
+            on_listen=on_listen,
+        )
 
     def __call__(self, target: VizTarget, **cosmo_kwargs: Any) -> Any:
         r"""Alias for [`widget`][plong.viz.Visualizer.widget]."""

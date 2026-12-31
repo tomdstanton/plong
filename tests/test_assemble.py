@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from baclib.io.auto import BioIO
 from baclib.io.fastq import FastqWriter
+from baclib.pipeline import BoundTool
 from baclib.seq.alphabet import Alphabet
 from baclib.seq.assembly import Assembler, Assemblies, SeederAssembler
 from baclib.seq.gene import GeneFinder
@@ -26,6 +27,7 @@ from plong.pipeline import PlongPipeline
 from plong.prior import PanPriors, PriorBuilder
 from plong.tsv import PlongTsv
 from plong.viz import Visualizer
+from plong.workflow import PlongWorkflow
 
 
 class _SynthIsolate:
@@ -174,19 +176,19 @@ class TestPlasmidAssembly:
 
         # Paired R1/R2 guided by PanPriors stitches p_known across dual IS repeats, keeps p_small, detaches chr, drops 0-hit p_cryptic
         out_p = tmp_path / "paired.bacz"
-        res = PlongPipeline.assemble_files(synth_isolate["priors"], [r1, r2], out_p, assembler=self._fast_assembler())
+        res = PlongWorkflow.assemble_files(synth_isolate["priors"], [r1, r2], out_p, assembler=self._fast_assembler())
         asm = Archive.load(out_p)
         assert isinstance(asm, Assemblies) and res["sample"] == "iso1" and len(asm) == 2
         lens = sorted(int(np.sum(asm[i].contig_lengths)) for i in range(len(asm)))
         assert 2_400 <= lens[0] <= 3_400 and 6_000 <= lens[1] <= 9_000
         # p_known resolved into 1 circular contig despite two identical 1 kb IS repeats!
-        assert int(asm[0].num_nodes) == 1 and bool(asm.is_circular_nodes[0])
+        assert int(asm[0].n_nodes) == 1 and bool(asm.is_circular_nodes[0])
 
-        # Interleaved FASTQ with bound PanPriors reuse via bind_db matches PanPlasmids compilation
-        bound = self._fast_assembler().bind_db(synth_isolate["priors"])
-        assert isinstance(bound.priors, PanPriors)
+        # Interleaved FASTQ with bound PanPriors reuse via bind_targets returns a standard BoundTool
+        bound = self._fast_assembler(sample="iso_inter").bind_targets(synth_isolate["priors"])
+        assert isinstance(bound, BoundTool) and isinstance(bound.bound_batch, PanPriors)
         _, reads_i = ReadIngestor().ingest_sample([inter])
-        asm_i = bound(reads_i, sample="iso_inter")
+        asm_i = bound(reads_i)
         assert len(asm_i) == 2
 
     def test_dropout_0m_scaffolding_and_dovetail_tip_closure(self, synth_isolate: dict[str, Any]) -> None:
@@ -198,7 +200,7 @@ class TestPlasmidAssembly:
         raw_drop = Assemblies.from_seqs(
             Seqs.from_parts([b"u0", b"u1"], [part_a, _SynthIsolate._rc(part_b)]), circular=[False, False]
         )
-        out_drop = pa.extract_plasmids(raw_drop, priors, sample=b"drop")
+        out_drop = pa.replace(sample=b"drop")(raw_drop, priors)
         assert len(out_drop) == 1 and out_drop.total_nodes == 2 and out_drop.total_edges >= 2
         assert len(out_drop.paths) >= 1
 
@@ -208,7 +210,7 @@ class TestPlasmidAssembly:
         raw_dove = Assemblies.from_seqs(
             Seqs.from_parts([b"d0", b"d1"], [seq_ab[: cut + 25], seq_ab[cut:]]), circular=[False, False]
         )
-        out_dove = pa.extract_plasmids(raw_dove, priors, sample=b"dove")
+        out_dove = pa.replace(sample=b"dove")(raw_dove, priors)
         assert len(out_dove) == 1 and out_dove.total_nodes == 1
 
     def test_long_read_stamping_and_standalone_long_cli(self, synth_isolate: dict[str, Any], tmp_path: Path) -> None:
@@ -228,7 +230,7 @@ class TestPlasmidAssembly:
         prior_path, out_bacz = tmp_path / "prior.bacz", tmp_path / "long_asm.bacz"
         Archive.save_atomic(synth_isolate["priors"], prior_path)
         argv = f"assemble {prior_path} --long {long_fq} --max-plasmid-bp 13000 --mdbg-max-tip-len 1500 --mdbg-max-bubble-len 1500 -o {out_bacz}".split()
-        res = App.CLI.run(argv)
+        res = App.CLI(argv)
         assert res["n_plasmids"] >= 1 and isinstance(Archive.load(out_bacz), Assemblies)
 
     def test_hybrid_bridge_and_long_first_with_polish_and_rescue(
@@ -262,7 +264,7 @@ class TestPlasmidAssembly:
         steps_bridge: list[str] = []
         out_bridge = tmp_path / "hyb_bridge.bacz"
         with StepEvent.listen(lambda ev: steps_bridge.append(ev.step)):
-            PlongPipeline.assemble_files(
+            PlongWorkflow.assemble_files(
                 synth_isolate["priors"],
                 [r1, r2],
                 out_bridge,
@@ -284,7 +286,7 @@ class TestPlasmidAssembly:
         steps_lf: list[str] = []
         out_lf = tmp_path / "hyb_lf.bacz"
         with StepEvent.listen(lambda ev: steps_lf.append(ev.step)):
-            PlongPipeline.assemble_files(
+            PlongWorkflow.assemble_files(
                 synth_isolate["db"],
                 [r1, r2],
                 out_lf,
@@ -312,7 +314,7 @@ class TestPlasmidAssembly:
         r1, r2 = tmp_path / "gfa_R1.fastq", tmp_path / "gfa_R2.fastq"
         _SynthIsolate.write_paired_fastq(r1, r2, [(synth_isolate["p_known"], True, 30)], seed=41)
         out_bacz = tmp_path / "from_gfa.bacz"
-        PlongPipeline.assemble_files(
+        PlongWorkflow.assemble_files(
             synth_isolate["priors"],
             [r1, r2],
             out_bacz,
@@ -324,7 +326,7 @@ class TestPlasmidAssembly:
         # Retains only corroborated p_known (drops chromosome and 0-hit p_cryptic)
         assert isinstance(asm, Assemblies) and len(asm) == 1
 
-        genomes = Extractor(gene_finder=GeneFinder(meta=True)).from_assemblies(asm)
+        genomes = Extractor(gene_finder=GeneFinder(meta=True))(asm)
         assert len(genomes) == 1 and bool(genomes.circular[0])
 
         for tbl in ("plasmids", "unitigs", "links"):

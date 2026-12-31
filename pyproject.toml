@@ -33,7 +33,7 @@ viz = ["cosmograph", "pyarrow"]
 all = ["plong[cli,viz]"]
 
 [project.scripts]
-plong = "plong.cli:App.main"
+plong = "plong.cli:App.CLI"
 
 [dependency-groups]
 docs = [

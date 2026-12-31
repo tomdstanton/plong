@@ -1,0 +1,50 @@
+[changelog]
+header = """
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+"""
+body = """
+{% if version %}\
+    ## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else %}\
+    ## [Unreleased]
+{% endif %}\
+{% for group, commits in commits | group_by(attribute="group") %}
+    ### {{ group | striptags | trim }}
+    {% for commit in commits %}
+        {%- set msg = commit.message | split(pat="\n") | first | upper_first | trim -%}
+        {%- set sha = commit.id | truncate(length=7, end="") -%}
+        {%- set url = "https://github.com/tomdstanton/plong/commit/" ~ commit.id -%}
+        {%- if commit.scope -%}
+            - **{{ commit.scope }}**: {{ msg }} ([{{ sha }}]({{ url }}))\
+        {%- else -%}
+            - {{ msg }} ([{{ sha }}]({{ url }}))\
+        {%- endif %}
+    {% endfor -%}
+{% endfor %}
+"""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+split_commits = false
+tag_pattern = "v[0-9].*"
+topo_order = false
+sort_commits = "newest"
+commit_preprocessors = [
+    { pattern = ',+\s*$', replace = '' },
+]
+commit_parsers = [
+    { message = "^feat", group = "<!-- 0 -->Added" },
+    { message = "^(perf|refactor)", group = "<!-- 1 -->Changed" },
+    { message = "^fix", group = "<!-- 2 -->Fixed" },
+    { message = "^(revert|remove)", group = "<!-- 3 -->Removed" },
+    { message = "^docs", group = "<!-- 4 -->Documentation" },
+    { message = "^(chore|test|ci|build|style)", skip = true },
+]

@@ -1480,6 +1480,7 @@ dev = [
     { name = "pytest-testmon", specifier = ">=2.1.0" },
     { name = "pytest-xdist" },
     { name = "ruff" },
+    { name = "termynal", specifier = ">=0.14.0" },
     { name = "ty" },
     { name = "xy", specifier = ">=0.0.11" },
     { name = "zensical", specifier = ">=0.1.5" },
@@ -1487,6 +1488,7 @@ dev = [
 docs = [
     { name = "markdown-exec", specifier = ">=1.14.0" },
     { name = "mkdocstrings", extras = ["python"] },
+    { name = "termynal", specifier = ">=0.14.0" },
     { name = "xy", specifier = ">=0.0.11" },
     { name = "zensical", specifier = ">=0.1.5" },
 ]
@@ -1504,6 +1506,9 @@ test = [
 typing = [
     { name = "pytest", specifier = ">=8.0.0" },
     { name = "pytest-benchmark", specifier = ">=5.1.0" },
+    { name = "pytest-cov", specifier = ">=7.1.0" },
+    { name = "pytest-testmon", specifier = ">=2.1.0" },
+    { name = "pytest-xdist" },
     { name = "ty" },
     { name = "xy", specifier = ">=0.0.11" },
 ]
